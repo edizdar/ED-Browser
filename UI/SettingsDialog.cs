@@ -21,6 +21,7 @@ public sealed class SettingsDialog : Form
     private readonly BrowserContext _ctx;
     private readonly ThemePalette _p;
     private readonly Action _onImportClick;
+    private readonly Action? _onManageBookmarksClick;
 
     private readonly Panel _sidebar;
     private readonly Panel _contentHost;
@@ -65,11 +66,12 @@ public sealed class SettingsDialog : Form
     private readonly ModernToggleSwitch _updateStartupToggle;
     private readonly Label _updateStatusLbl;
 
-    public SettingsDialog(BrowserContext ctx, ThemePalette palette, Action onImportClick)
+    public SettingsDialog(BrowserContext ctx, ThemePalette palette, Action onImportClick, Action? onManageBookmarksClick = null)
     {
         _ctx = ctx;
         _p = palette;
         _onImportClick = onImportClick;
+        _onManageBookmarksClick = onManageBookmarksClick;
 
         AutoScaleMode = AutoScaleMode.Dpi;
         AutoScaleDimensions = new SizeF(96F, 96F);
@@ -502,7 +504,7 @@ public sealed class SettingsDialog : Form
 
     private Panel BuildGeneralSection()
     {
-        var sec = CreateSectionContainer("Genel", "Başlangıç sayfası, arama motoru ve görünüm temasını özelleştirin.");
+        var sec = CreateSectionContainer("Genel", "Başlangıç sayfası, arama motoru, görünüm teması ve yer imi yönetimi.");
 
         CreateCard(sec,
             MakeFieldRow("Ana Sayfa", "Yeni tarayıcı açıldığında veya Ana Sayfa butonuna basıldığında açılacak adres.", _homeBox),
@@ -510,6 +512,57 @@ public sealed class SettingsDialog : Form
             MakeFieldRow("Tema ve Görünüm", "Karanlık ve aydınlık arayüz teması arasında geçiş yapın.", _themeCombo),
             MakeSwitchRow("Oturumu Başlangıçta Kurtar", "Tarayıcı yeniden açıldığında son oturumdaki sekmeleri otomatik geri yükler.", _restoreSessionToggle),
             MakeSwitchRow("Dikey Sekme Çubuğu Kullan (Ctrl+Shift+V)", "Sekmeleri üst çubuk yerine sol kenarda katlanabilir dikey listede gösterir.", _verticalTabsToggle)
+        );
+
+        var manageBmBtn = new ModernButton { Text = "Yer İmlerini Yönet / Düzenle", Primary = true, Height = 34 };
+        manageBmBtn.ApplyTheme(_p);
+        manageBmBtn.FitWidthToText(198, 28);
+        manageBmBtn.Margin = new Padding(0, 0, 10, 6);
+        manageBmBtn.Click += (_, _) => _onManageBookmarksClick?.Invoke();
+
+        var importBmBtn = new ModernButton { Text = "İçe Aktar (Chrome / Edge / HTML)", Height = 34 };
+        importBmBtn.ApplyTheme(_p);
+        importBmBtn.FitWidthToText(218, 28);
+        importBmBtn.Margin = new Padding(0, 0, 10, 6);
+        importBmBtn.Click += (_, _) => _onImportClick();
+
+        var exportBmBtn = new ModernButton { Text = "Yer İmlerini HTML Dışa Aktar", Height = 34 };
+        exportBmBtn.ApplyTheme(_p);
+        exportBmBtn.FitWidthToText(198, 28);
+        exportBmBtn.Margin = new Padding(0, 0, 0, 6);
+        exportBmBtn.Click += (_, _) =>
+        {
+            using var sfd = new SaveFileDialog
+            {
+                Title = "Yer İmlerini HTML Olarak Dışa Aktar",
+                Filter = "HTML Yer İmleri|*.html",
+                FileName = $"ED_Browser_Yer_Imleri_{DateTime.Now:yyyyMMdd}.html"
+            };
+            if (sfd.ShowDialog(this) != DialogResult.OK) return;
+            try
+            {
+                ImportService.ExportBookmarksToHtml(_ctx.Bookmarks, sfd.FileName);
+                MessageBox.Show(this, $"Yer imleri dışa aktarıldı:\n{sfd.FileName}", "Dışa Aktarım", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, "Dışa aktarım hatası:\n" + ex.Message, "Hata", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        };
+
+        var bmActionsRow = new FlowLayoutPanel
+        {
+            FlowDirection = FlowDirection.LeftToRight,
+            AutoSize = true,
+            WrapContents = true,
+            BackColor = Color.Transparent,
+            Margin = new Padding(0, 6, 0, 0)
+        };
+        bmActionsRow.Controls.AddRange(new Control[] { manageBmBtn, importBmBtn, exportBmBtn });
+
+        CreateCard(sec,
+            MakeSwitchRow("Yer İmi Çubuğunu Göster", "Üst araç çubuğunun hemen altında hızlı yer imi çubuğunu gösterir (Ctrl+Shift+B).", _bmBarToggle),
+            bmActionsRow
         );
         return sec;
     }
@@ -555,8 +608,7 @@ public sealed class SettingsDialog : Form
             MakeSwitchRow("URL İzleme Parametrelerini Temizle", "Bağlantılardaki utm_*, fbclid, gclid, igshid, msclkid gibi takip etiketlerini otomatik siler.", _stripToggle),
             MakeSwitchRow("WebRTC Yerel IP Sızıntı Koruması", "VPN veya proxy kullanırken yerel ağ IP adresinizin WebRTC üzerinden sızmasını engeller (yeniden başlatmada uygulanır).", _webrtcToggle),
             MakeSwitchRow("Parmak İzi & GPC/DNT Koruması", "Tarayıcılara 'Beni İzleme (DNT / Sec-GPC)' başlığı gönderir ve batarya/donanım parmak izi yüzeyini azaltır.", _fpToggle),
-            MakeSwitchRow("Çıkışta Gezinme Geçmişini Temizle", "Tarayıcı kapatıldığında gezinme geçmişi ve geçici önbelleği otomatik temizler.", _clearExitToggle),
-            MakeSwitchRow("Yer İmi Çubuğunu Göster", "Üst araç çubuğunun hemen altında hızlı yer imi çubuğunu gösterir (Ctrl+Shift+B).", _bmBarToggle)
+            MakeSwitchRow("Çıkışta Gezinme Geçmişini Temizle", "Tarayıcı kapatıldığında gezinme geçmişi ve geçici önbelleği otomatik temizler.", _clearExitToggle)
         );
 
         var testBtn = new ModernButton

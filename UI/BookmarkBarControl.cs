@@ -30,6 +30,8 @@ public sealed class BookmarkBarControl : Control
     private int _pressIdx = -1;
     private Point _pressPt;
     private bool _dragging;
+    private bool _externalDragging;
+    private BookmarkItem? _externalDraggedItem;
     private Point _dragCursorPos;
     private int _dropIntoFolderIdx = -1;
     private int _insertSlot = -1;
@@ -75,6 +77,16 @@ public sealed class BookmarkBarControl : Control
     {
         base.OnResize(e);
         RecalculateLayout();
+    }
+
+    protected override void OnVisibleChanged(EventArgs e)
+    {
+        base.OnVisibleChanged(e);
+        if (Visible)
+        {
+            RecalculateLayout();
+            Invalidate();
+        }
     }
 
     private void RecalculateLayout()
@@ -131,18 +143,21 @@ public sealed class BookmarkBarControl : Control
     private void UpdateDropTarget(Point cursorPt)
     {
         if (_pressIdx < 0 || _pressIdx >= _visibleItems.Count) return;
-        var dragged = _visibleItems[_pressIdx];
+        ComputeDropTargetForItem(cursorPt, _visibleItems[_pressIdx], _pressIdx);
+    }
 
+    private void ComputeDropTargetForItem(Point cursorPt, BookmarkItem dragged, int excludeIndex)
+    {
         _dropIntoFolderIdx = -1;
         _insertSlot = -1;
 
         // Check middle 64% of any visible folder (except itself or descendants)
         for (int j = 0; j < _itemRects.Count; j++)
         {
-            if (j == _pressIdx) continue;
+            if (j == excludeIndex) continue;
             var target = _visibleItems[j];
             if (!target.IsFolder) continue;
-            if (dragged.IsFolder && (dragged.Id == target.Id || SidePanelHost.IsDescendant(dragged, target.Id)))
+            if (target.Id == dragged.Id || (dragged.IsFolder && SidePanelHost.IsDescendant(dragged, target.Id)))
                 continue;
 
             var r = _itemRects[j];
@@ -166,6 +181,85 @@ public sealed class BookmarkBarControl : Control
             }
         }
         _insertSlot = slot;
+    }
+
+    /// <summary>
+    /// Updates visual drop indicator when a bookmark is dragged from a folder popup over the Bookmark Bar.
+    /// Returns true if the screen cursor is within the bar's drop zone.
+    /// </summary>
+    public bool UpdateExternalDropPreview(Point screenPt, BookmarkItem draggedItem)
+    {
+        if (!Visible || IsDisposed || !IsHandleCreated) return false;
+        var pt = PointToClient(screenPt);
+        var zone = new Rectangle(0, -10, Width, Height + 20);
+        if (!zone.Contains(pt))
+        {
+            ClearExternalDropPreview();
+            return false;
+        }
+
+        _externalDragging = true;
+        _externalDraggedItem = draggedItem;
+        int selfIdx = _visibleItems.FindIndex(x => x.Id == draggedItem.Id);
+        ComputeDropTargetForItem(pt, draggedItem, selfIdx);
+        Invalidate();
+        return true;
+    }
+
+    public void ClearExternalDropPreview()
+    {
+        if (!_externalDragging && _externalDraggedItem is null) return;
+        _externalDragging = false;
+        _externalDraggedItem = null;
+        if (!_dragging)
+        {
+            _dropIntoFolderIdx = -1;
+            _insertSlot = -1;
+        }
+        Invalidate();
+    }
+
+    public bool CommitExternalDrop(BookmarkItem draggedItem, Point screenPt)
+    {
+        if (!UpdateExternalDropPreview(screenPt, draggedItem))
+        {
+            ClearExternalDropPreview();
+            return false;
+        }
+
+        int dropFolder = _dropIntoFolderIdx;
+        int slot = _insertSlot;
+        ClearExternalDropPreview();
+
+        if (dropFolder >= 0 && dropFolder < _visibleItems.Count)
+        {
+            var folder = _visibleItems[dropFolder];
+            if (folder.IsFolder && folder.Id != draggedItem.Id && !(draggedItem.IsFolder && SidePanelHost.IsDescendant(draggedItem, folder.Id)))
+            {
+                SidePanelHost.RemoveBookmarkById(_bookmarks, draggedItem.Id);
+                folder.Children.Add(draggedItem);
+                RecalculateLayout();
+                Invalidate();
+                BookmarksReordered?.Invoke();
+                return true;
+            }
+        }
+
+        if (slot >= 0)
+        {
+            int oldIdx = _bookmarks.IndexOf(draggedItem);
+            SidePanelHost.RemoveBookmarkById(_bookmarks, draggedItem.Id);
+            int targetIdx = Math.Clamp(slot, 0, _bookmarks.Count);
+            if (oldIdx >= 0 && oldIdx < targetIdx) targetIdx = Math.Max(0, targetIdx - 1);
+            targetIdx = Math.Clamp(targetIdx, 0, _bookmarks.Count);
+            _bookmarks.Insert(targetIdx, draggedItem);
+            RecalculateLayout();
+            Invalidate();
+            BookmarksReordered?.Invoke();
+            return true;
+        }
+
+        return false;
     }
 
     /// <summary>
@@ -234,10 +328,12 @@ public sealed class BookmarkBarControl : Control
         {
             if (!_dragging && (Math.Abs(e.X - _pressPt.X) >= 5 || Math.Abs(e.Y - _pressPt.Y) >= 5))
             {
+                // Close any open dropdown BEFORE taking Capture so Deactivate/Close doesn't cancel Capture.
+                DragStarted?.Invoke();
+                _tip.Active = false;
                 _dragging = true;
                 Capture = true;
                 Cursor = Cursors.SizeAll;
-                DragStarted?.Invoke();
             }
 
             if (_dragging)
@@ -361,6 +457,7 @@ public sealed class BookmarkBarControl : Control
         _pressIdx = -1;
         _dropIntoFolderIdx = -1;
         _insertSlot = -1;
+        _tip.Active = true;
         if (Capture) Capture = false;
         Cursor = Cursors.Default;
         Invalidate();
@@ -405,8 +502,8 @@ public sealed class BookmarkBarControl : Control
             var item = _visibleItems[i];
             var r = _itemRects[i];
             bool isDraggedSource = _dragging && i == _pressIdx;
-            bool isDropFolder = _dragging && i == _dropIntoFolderIdx;
-            bool hovered = !_dragging && i == _hoverIdx;
+            bool isDropFolder = (_dragging || _externalDragging) && i == _dropIntoFolderIdx;
+            bool hovered = !_dragging && !_externalDragging && i == _hoverIdx;
 
             DrawPill(g, item, r, sc, hovered, isDraggedSource, isDropFolder);
         }
@@ -424,8 +521,8 @@ public sealed class BookmarkBarControl : Control
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
         }
 
-        // Draw insertion marker line when reordering
-        if (_dragging && _dropIntoFolderIdx < 0 && _insertSlot >= 0)
+        // Draw insertion marker line when reordering (internal or external drop from folder popup)
+        if ((_dragging || _externalDragging) && _dropIntoFolderIdx < 0 && _insertSlot >= 0)
         {
             float lineX;
             if (_itemRects.Count == 0)

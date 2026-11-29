@@ -105,7 +105,7 @@ public sealed class MainForm : Form
     private NotifyIcon? _notifyIcon;
     private readonly System.Windows.Forms.Timer _memoryTimer;
     private System.Windows.Forms.Timer? _bmHoverTimer;
-    private ContextMenuStrip? _activeBookmarkMenu;
+    private BookmarkFolderPopup? _activeBookmarkFolderPopup;
     private Rectangle _activeBookmarkAnchorRect;
     private AppMenuPopup? _activeAppMenu;
     private VpnPrivacyPopup? _activeVpnPopup;
@@ -535,7 +535,7 @@ public sealed class MainForm : Form
         _bookmarkBar.FolderClicked += (folder, rect) => OpenBookmarkFolderDropdown(rect, folder);
         _bookmarkBar.FolderHovered += (folder, rect) =>
         {
-            if (_activeBookmarkMenu is { Visible: true } && _activeBookmarkAnchorRect != rect)
+            if (_activeBookmarkFolderPopup is { Visible: true, IsDragging: false } && _activeBookmarkAnchorRect != rect)
                 OpenBookmarkFolderDropdown(rect, folder);
         };
         _bookmarkBar.DragStarted += CloseBookmarkFolderDropdown;
@@ -560,6 +560,7 @@ public sealed class MainForm : Form
                     _sidePanel.RefreshIfOpen("bm");
                 }
             });
+            menu.Items.Add("Yer İmleri Yöneticisi…", null, (_, _) => OpenBookmarkManager());
             menu.Items.Add("Yer İmleri Panelini Aç", null, (_, _) => _sidePanel.ShowMode("bm"));
             menu.Show(pt);
         };
@@ -651,6 +652,8 @@ public sealed class MainForm : Form
         _sidePanel.NavigateRequested += url => _ = NavigateActiveAsync(url);
         _sidePanel.OpenNewTabRequested += url => _ = AddTabAsync(url);
         _sidePanel.BookmarksChanged += () => { RenderBookmarksBar(); SyncBookmarkStar(); };
+        _sidePanel.OpenBookmarkManagerRequested += OpenBookmarkManager;
+        _sidePanel.ImportRequested += OpenImportDialog;
 
         // Bottom Find Bar
         _findBar = new ModernCardPanel
@@ -921,6 +924,7 @@ public sealed class MainForm : Form
 
         Shown += async (_, _) =>
         {
+            RenderBookmarksBar();
             if (skipInitialNavigate)
             {
                 await AddTabAsync(null);
@@ -1064,6 +1068,7 @@ public sealed class MainForm : Form
         ToggleMuteTab = () => _activeTab?.ToggleMute(),
         DuplicateTab = () => _ = AddTabAsync(_activeTab?.Url),
         OpenBookmarks = () => _sidePanel.Toggle("bm"),
+        OpenBookmarkManager = OpenBookmarkManager,
         ToggleBookmarkBar = ToggleBookmarkBarVisibility,
         ToggleLeftSidebar = ToggleLeftSidebarVisibility,
         ToggleVerticalTabs = ToggleVerticalTabs,
@@ -1526,8 +1531,9 @@ public sealed class MainForm : Form
 
     private void RenderBookmarksBar()
     {
-        _bookmarkBar.Visible = _ctx.Settings.ShowBookmarkBar;
-        if (_bookmarkBar.Visible)
+        bool show = _ctx.Settings.ShowBookmarkBar;
+        _bookmarkBar.Visible = show;
+        if (show)
             _bookmarkBar.SetBookmarks(_ctx.Bookmarks);
     }
 
@@ -1563,6 +1569,10 @@ public sealed class MainForm : Form
                     _sidePanel.RefreshIfOpen("bm");
                 }
             });
+            if (item.Children.Count > 0)
+            {
+                ctx.Items.Add("İçeriği Çubuğa Çıkar", null, (_, _) => UnpackBookmarkFolder(item));
+            }
         }
 
         int curIdx = _ctx.Bookmarks.IndexOf(item);
@@ -1609,6 +1619,7 @@ public sealed class MainForm : Form
         }
 
         ctx.Items.Add(new ToolStripSeparator());
+        ctx.Items.Add("Yer İmleri Yöneticisi…", null, (_, _) => OpenBookmarkManager());
         ctx.Items.Add("Sil", null, (_, _) =>
         {
             SidePanelHost.RemoveBookmarkById(_ctx.Bookmarks, item.Id);
@@ -1620,30 +1631,93 @@ public sealed class MainForm : Form
         ctx.Show(screenPt);
     }
 
+    private void UnpackBookmarkFolder(BookmarkItem folder)
+    {
+        if (!folder.IsFolder) return;
+        int rootIdx = _ctx.Bookmarks.IndexOf(folder);
+        if (rootIdx >= 0)
+        {
+            _ctx.Bookmarks.RemoveAt(rootIdx);
+            _ctx.Bookmarks.InsertRange(rootIdx, folder.Children);
+        }
+        else
+        {
+            SidePanelHost.RemoveBookmarkById(_ctx.Bookmarks, folder.Id);
+            _ctx.Bookmarks.AddRange(folder.Children);
+        }
+        _ctx.Storage.SaveBookmarks(_ctx.Bookmarks);
+        RenderBookmarksBar();
+        _sidePanel.RefreshIfOpen("bm");
+        SyncBookmarkStar();
+    }
+
+    private BookmarkFolderPopup CreateBookmarkPopup(List<BookmarkItem> items, string title, Point spawnScreenPt, Rectangle anchorRect)
+    {
+        return new BookmarkFolderPopup(
+            this,
+            items,
+            title,
+            _palette,
+            spawnScreenPt,
+            anchorRect,
+            _bookmarkBar,
+            url => _ctx.Favicons.GetCached(url),
+            url => _ = NavigateActiveAsync(url),
+            url => _ = AddTabAsync(url),
+            item =>
+            {
+                using var dlg = new BookmarkEditDialog(_ctx.Bookmarks, item, palette: _palette);
+                if (dlg.ShowDialog(this) == DialogResult.OK)
+                {
+                    _ctx.Storage.SaveBookmarks(_ctx.Bookmarks);
+                    RenderBookmarksBar();
+                    _sidePanel.RefreshIfOpen("bm");
+                    SyncBookmarkStar();
+                }
+            },
+            item =>
+            {
+                SidePanelHost.RemoveBookmarkById(_ctx.Bookmarks, item.Id);
+                _ctx.Bookmarks.Add(item);
+                _ctx.Storage.SaveBookmarks(_ctx.Bookmarks);
+                RenderBookmarksBar();
+                _sidePanel.RefreshIfOpen("bm");
+                SyncBookmarkStar();
+            },
+            UnpackBookmarkFolder,
+            () =>
+            {
+                _ctx.Storage.SaveBookmarks(_ctx.Bookmarks);
+                RenderBookmarksBar();
+                _sidePanel.RefreshIfOpen("bm");
+                SyncBookmarkStar();
+            });
+    }
+
     private void OpenBookmarkFolderDropdown(Rectangle anchorScreenRect, BookmarkItem folder)
     {
-        if (_activeBookmarkMenu is { Visible: true } && _activeBookmarkAnchorRect == anchorScreenRect)
+        if (_activeBookmarkFolderPopup is { IsDisposed: false, Visible: true } && _activeBookmarkAnchorRect == anchorScreenRect)
         {
             CloseBookmarkFolderDropdown();
             return;
         }
 
         CloseBookmarkFolderDropdown();
-        var menu = BuildFolderDropdown(folder);
-        _activeBookmarkMenu = menu;
+        var pop = CreateBookmarkPopup(folder.Children, folder.Name, new Point(anchorScreenRect.Left, anchorScreenRect.Bottom + 2), anchorScreenRect);
+        _activeBookmarkFolderPopup = pop;
         _activeBookmarkAnchorRect = anchorScreenRect;
 
-        menu.Closed += (_, _) =>
+        pop.FormClosed += (_, _) =>
         {
-            if (_activeBookmarkMenu == menu)
+            if (_activeBookmarkFolderPopup == pop)
             {
-                _activeBookmarkMenu = null;
+                _activeBookmarkFolderPopup = null;
                 _activeBookmarkAnchorRect = Rectangle.Empty;
                 _bmHoverTimer?.Stop();
             }
         };
 
-        menu.Show(new Point(anchorScreenRect.Left, anchorScreenRect.Bottom + 2));
+        pop.Show(this);
 
         _bmHoverTimer ??= new System.Windows.Forms.Timer { Interval = 80 };
         _bmHoverTimer.Tick -= OnBookmarkHoverTick;
@@ -1654,37 +1728,21 @@ public sealed class MainForm : Form
     private void OpenOverflowBookmarksDropdown(Rectangle anchorScreenRect, List<BookmarkItem> hiddenItems)
     {
         CloseBookmarkFolderDropdown();
-        var menu = new ContextMenuStrip { Renderer = new ModernMenuRenderer(_palette), ShowImageMargin = false, Padding = new Padding(4) };
-        foreach (var n in hiddenItems)
-        {
-            if (n.IsFolder)
-            {
-                var sub = new ToolStripMenuItem($"📁 {n.Name}");
-                var inner = BuildFolderDropdown(n);
-                foreach (ToolStripItem subItem in inner.Items.Cast<ToolStripItem>().ToList())
-                    sub.DropDownItems.Add(subItem);
-                menu.Items.Add(sub);
-            }
-            else
-            {
-                var item = n;
-                var mi = new ToolStripMenuItem(item.Name);
-                mi.Click += (_, _) => _ = NavigateActiveAsync(item.Url);
-                menu.Items.Add(mi);
-            }
-        }
-        _activeBookmarkMenu = menu;
+        var pop = CreateBookmarkPopup(hiddenItems, "Diğer Yer İmleri", new Point(Math.Max(8, anchorScreenRect.Right - 268), anchorScreenRect.Bottom + 2), anchorScreenRect);
+        _activeBookmarkFolderPopup = pop;
         _activeBookmarkAnchorRect = anchorScreenRect;
-        menu.Closed += (_, _) =>
+
+        pop.FormClosed += (_, _) =>
         {
-            if (_activeBookmarkMenu == menu)
+            if (_activeBookmarkFolderPopup == pop)
             {
-                _activeBookmarkMenu = null;
+                _activeBookmarkFolderPopup = null;
                 _activeBookmarkAnchorRect = Rectangle.Empty;
                 _bmHoverTimer?.Stop();
             }
         };
-        menu.Show(new Point(Math.Max(8, anchorScreenRect.Right - 180), anchorScreenRect.Bottom + 2));
+        pop.Show(this);
+
         _bmHoverTimer ??= new System.Windows.Forms.Timer { Interval = 80 };
         _bmHoverTimer.Tick -= OnBookmarkHoverTick;
         _bmHoverTimer.Tick += OnBookmarkHoverTick;
@@ -1693,84 +1751,38 @@ public sealed class MainForm : Form
 
     private void OnBookmarkHoverTick(object? sender, EventArgs e)
     {
-        if (_activeBookmarkMenu is null || !_activeBookmarkMenu.Visible || _activeBookmarkAnchorRect.IsEmpty)
+        if (_activeBookmarkFolderPopup is null || _activeBookmarkFolderPopup.IsDisposed || !_activeBookmarkFolderPopup.Visible || _activeBookmarkAnchorRect.IsEmpty)
         {
             _bmHoverTimer?.Stop();
             return;
         }
 
-        var pt = Cursor.Position;
-        bool lDown = (GetAsyncKeyState(0x01) & 0x8000) != 0;
-        bool rDown = (GetAsyncKeyState(0x02) & 0x8000) != 0;
-        if ((lDown || rDown) && !IsPointInsideMenuTree(_activeBookmarkMenu, pt) && !_activeBookmarkAnchorRect.Contains(pt))
-        {
-            CloseBookmarkFolderDropdown();
+        if (_activeBookmarkFolderPopup.IsDragging)
             return;
-        }
 
+        var pt = Cursor.Position;
         var anchorRect = _activeBookmarkAnchorRect;
         anchorRect.Inflate(4, 6);
-        if (anchorRect.Contains(pt) || IsPointInsideMenuTree(_activeBookmarkMenu, pt))
+        if (anchorRect.Contains(pt) || _activeBookmarkFolderPopup.ContainsScreenPointRecursive(pt))
             return;
 
-        CloseBookmarkFolderDropdown();
+        // While hovering elsewhere on the bookmark bar, let BookmarkBarControl switch or keep clear
+        if (_bookmarkBar.Visible && !_bookmarkBar.IsDisposed)
+        {
+            var barScreen = _bookmarkBar.RectangleToScreen(_bookmarkBar.ClientRectangle);
+            if (barScreen.Contains(pt))
+                return;
+        }
     }
 
     private void CloseBookmarkFolderDropdown()
     {
         _bmHoverTimer?.Stop();
-        if (_activeBookmarkMenu is { IsDisposed: false, Visible: true })
-            _activeBookmarkMenu.Close();
-        _activeBookmarkMenu = null;
+        if (_activeBookmarkFolderPopup is { IsDisposed: false })
+            _activeBookmarkFolderPopup.CloseTree();
+        _activeBookmarkFolderPopup = null;
         _activeBookmarkAnchorRect = Rectangle.Empty;
-    }
-
-    private static bool IsPointInsideMenuTree(ToolStripDropDown menu, Point screenPt)
-    {
-        if (!menu.Visible) return false;
-        var r = menu.Bounds;
-        r.Inflate(4, 4);
-        if (r.Contains(screenPt)) return true;
-
-        foreach (ToolStripItem item in menu.Items)
-        {
-            if (item is ToolStripDropDownItem ddi && ddi.HasDropDownItems && ddi.DropDown.Visible)
-            {
-                if (IsPointInsideMenuTree(ddi.DropDown, screenPt))
-                    return true;
-            }
-        }
-        return false;
-    }
-
-    private ContextMenuStrip BuildFolderDropdown(BookmarkItem folder)
-    {
-        var menu = new ContextMenuStrip { Renderer = new ModernMenuRenderer(_palette), ShowImageMargin = false, Padding = new Padding(4) };
-        void Fill(ToolStripItemCollection target, List<BookmarkItem> nodes)
-        {
-            if (nodes.Count == 0)
-            {
-                target.Add("(Boş klasör)").Enabled = false;
-                return;
-            }
-            foreach (var n in nodes)
-            {
-                if (n.IsFolder)
-                {
-                    var sub = new ToolStripMenuItem($"📁 {n.Name}");
-                    Fill(sub.DropDownItems, n.Children);
-                    target.Add(sub);
-                }
-                else
-                {
-                    var mi = new ToolStripMenuItem(n.Name);
-                    mi.Click += (_, _) => _ = NavigateActiveAsync(n.Url);
-                    target.Add(mi);
-                }
-            }
-        }
-        Fill(menu.Items, folder.Children);
-        return menu;
+        _bookmarkBar.ClearExternalDropPreview();
     }
 
     // ── PASSWORDS & AUTOFILL ────────────────────────────────────────────────────
@@ -2215,13 +2227,30 @@ public sealed class MainForm : Form
         {
             RenderBookmarksBar();
             _sidePanel.RefreshIfOpen("bm");
+            SyncBookmarkStar();
         }, _palette);
+        dlg.ShowDialog(this);
+    }
+
+    private void OpenBookmarkManager()
+    {
+        using var dlg = new BookmarkManagerDialog(
+            _ctx,
+            _palette,
+            url => _ = NavigateActiveAsync(url),
+            url => _ = AddTabAsync(url),
+            () =>
+            {
+                RenderBookmarksBar();
+                _sidePanel.RefreshIfOpen("bm");
+                SyncBookmarkStar();
+            });
         dlg.ShowDialog(this);
     }
 
     private void OpenSettings()
     {
-        using var dlg = new SettingsDialog(_ctx, _palette, OpenImportDialog);
+        using var dlg = new SettingsDialog(_ctx, _palette, OpenImportDialog, OpenBookmarkManager);
         if (dlg.ShowDialog(this) == DialogResult.OK && dlg.Saved)
         {
             _ctx.VpnRouter.ApplySettings(_ctx.Settings);
@@ -2293,7 +2322,7 @@ public sealed class MainForm : Form
         if (mods == Keys.Control && (key == Keys.D0 || key == Keys.NumPad0)) { ResetZoom(); return true; }
         if (mods == (Keys.Control | Keys.Shift) && key == Keys.P) { OpenIncognitoWindow(); return true; }
         if (mods == (Keys.Control | Keys.Shift) && key == Keys.T) { _ = ReopenClosedTabAsync(); return true; }
-        if (mods == (Keys.Control | Keys.Shift) && key == Keys.O) { _sidePanel.Toggle("bm"); return true; }
+        if (mods == (Keys.Control | Keys.Shift) && key == Keys.O) { OpenBookmarkManager(); return true; }
         if (mods == (Keys.Control | Keys.Shift) && key == Keys.B)
         {
             ToggleBookmarkBarVisibility();
@@ -2997,6 +3026,33 @@ public sealed class MainForm : Form
                 Assert(moved3 && bms.Count == 3 && bms[2].Children.Count == 1 && bms[2].Children[0].Name == "Google",
                     "Drag bookmark onto folder moves item into Folder.Children");
 
+                // Test draggable BookmarkFolderPopup reorder & external drag out onto BookmarkBarControl
+                var folderList = new List<BookmarkItem>
+                {
+                    new() { Type = "bookmark", Name = "A", Url = "https://a.example" },
+                    new() { Type = "bookmark", Name = "B", Url = "https://b.example" },
+                    new() { Type = "bookmark", Name = "C", Url = "https://c.example" }
+                };
+                bms.Add(new BookmarkItem { Type = "folder", Name = "TestKlasör", Children = folderList });
+                bar.SetBookmarks(bms);
+                using (var fpop = new BookmarkFolderPopup(
+                    host, folderList, "TestKlasör", ThemeService.Dark, new Point(-32000, -32000), Rectangle.Empty,
+                    bar, null, _ => { }, _ => { }, _ => { }, _ => { }, _ => { }, () => { }, enableOutsideDismiss: false))
+                {
+                    fpop.Show(host);
+                    Application.DoEvents();
+                    bool popMoved = fpop.PerformDragDropSimulation(0, 3);
+                    Assert(popMoved && folderList[0].Name == "B" && folderList[1].Name == "C" && folderList[2].Name == "A",
+                        "BookmarkFolderPopup drag-and-drop reorders items inside folder");
+                    fpop.CloseTree();
+                }
+
+                var extScreenPt = bar.PointToScreen(new Point(bar.GetItemClientRect(0).Left + 2, 17));
+                var pulledItem = folderList[0];
+                bool extOk = bar.CommitExternalDrop(pulledItem, extScreenPt);
+                Assert(extOk && bms[0].Id == pulledItem.Id && folderList.All(x => x.Id != pulledItem.Id),
+                    "BookmarkBarControl CommitExternalDrop pulls item from folder onto bar");
+
                 host.Close();
             }
 
@@ -3071,6 +3127,28 @@ public sealed class MainForm : Form
             }
 
             var dummyCtx = new BrowserContext();
+
+            // Verify MainForm populates BookmarkBarControl immediately on startup before any dialog is opened
+            var prevDummyBms = dummyCtx.Bookmarks.ToList();
+            bool prevShowBar = dummyCtx.Settings.ShowBookmarkBar;
+            dummyCtx.Settings.ShowBookmarkBar = true;
+            dummyCtx.Bookmarks = new List<BookmarkItem>
+            {
+                new() { Type = "bookmark", Name = "Google", Url = "https://google.com" },
+                new() { Type = "bookmark", Name = "GitHub", Url = "https://github.com" }
+            };
+            using (var startupMain = new MainForm(dummyCtx, incognito: true, skipInitialNavigate: true))
+            {
+                startupMain.StartPosition = FormStartPosition.Manual;
+                startupMain.Location = new Point(-32000, -32000);
+                startupMain.Show();
+                Application.DoEvents();
+                Assert(startupMain._bookmarkBar.Visible && startupMain._bookmarkBar.VisibleCount == 2,
+                    "MainForm renders persisted bookmarks immediately on startup without opening manager");
+                startupMain.Close();
+            }
+            dummyCtx.Bookmarks = prevDummyBms;
+            dummyCtx.Settings.ShowBookmarkBar = prevShowBar;
             using (var extDlg = new ExtensionsDialog(dummyCtx, null, _ => { }, ThemeService.Dark))
             {
                 extDlg.StartPosition = FormStartPosition.Manual;
@@ -3298,6 +3376,84 @@ public sealed class MainForm : Form
                 Application.DoEvents();
                 Assert(tm.Visible, "TaskManagerDialog renders cleanly");
                 tm.Close();
+            }
+
+            // 12. Test Hierarchical Bookmark HTML Export/Import, Chromium JSON Import & BookmarkManagerDialog
+            var bmExportTmp = Path.Combine(Path.GetTempPath(), $"ed_bm_test_{Guid.NewGuid():N}.html");
+            try
+            {
+                var nestedSample = new List<BookmarkItem>
+                {
+                    new()
+                    {
+                        Type = "folder",
+                        Name = "Geliştirme",
+                        Children = new List<BookmarkItem>
+                        {
+                            new() { Type = "bookmark", Name = "GitHub", Url = "https://github.com" },
+                            new()
+                            {
+                                Type = "folder",
+                                Name = "Belgeler",
+                                Children = new List<BookmarkItem>
+                                {
+                                    new() { Type = "bookmark", Name = ".NET Docs", Url = "https://learn.microsoft.com" }
+                                }
+                            }
+                        }
+                    },
+                    new() { Type = "bookmark", Name = "ED Web", Url = "https://www.eroldizdar.tr" }
+                };
+                ImportService.ExportBookmarksToHtml(nestedSample, bmExportTmp);
+                var reimported = new List<BookmarkItem>();
+                int htmlCount = ImportService.ImportBookmarksFromFile(bmExportTmp, reimported, wrapInFolder: false);
+                bool nestedHtmlOk = htmlCount == 3 &&
+                    reimported.Count == 2 &&
+                    reimported[0].IsFolder &&
+                    reimported[0].Name == "Geliştirme" &&
+                    reimported[0].Children.Count == 2 &&
+                    reimported[0].Children[1].IsFolder &&
+                    reimported[0].Children[1].Children[0].Url == "https://learn.microsoft.com";
+                Assert(nestedHtmlOk, "Hierarchical Netscape HTML export & import preserves nested folders");
+
+                const string chromeJsonSample = """
+                {
+                  "roots": {
+                    "bookmark_bar": {
+                      "type": "folder",
+                      "name": "Bookmarks bar",
+                      "children": [
+                        { "type": "url", "name": "Google", "url": "https://www.google.com" },
+                        {
+                          "type": "folder",
+                          "name": "İş Araçları",
+                          "children": [
+                            { "type": "url", "name": "Cloudflare", "url": "https://dash.cloudflare.com" }
+                          ]
+                        }
+                      ]
+                    }
+                  }
+                }
+                """;
+                var jsonImported = new List<BookmarkItem>();
+                int jsonCount = ImportService.ImportBookmarksFromContent(chromeJsonSample, isJson: true, jsonImported, wrapInFolder: true, folderLabel: "Chrome");
+                Assert(jsonCount == 2 && jsonImported.Count == 1 && jsonImported[0].Children.Count == 2 && jsonImported[0].Children[1].IsFolder,
+                    "Chromium JSON parser preserves folders & URLs");
+            }
+            finally
+            {
+                try { if (File.Exists(bmExportTmp)) File.Delete(bmExportTmp); } catch { }
+            }
+
+            using (var bmMgr = new BookmarkManagerDialog(dummyCtx, ThemeService.Dark, _ => { }, _ => { }, () => { }))
+            {
+                bmMgr.StartPosition = FormStartPosition.Manual;
+                bmMgr.Location = new Point(-32000, -32000);
+                bmMgr.Show();
+                Application.DoEvents();
+                Assert(bmMgr.Visible, "BookmarkManagerDialog renders cleanly");
+                bmMgr.Close();
             }
 
             dummyCtx.Favicons.Dispose();
@@ -3562,7 +3718,37 @@ public sealed class MainForm : Form
             bmDlg.Close();
         }
 
-        using var dlg = new SettingsDialog(ctx, palette, () => { });
+        // Capture BookmarkManagerDialog preview with sample hierarchy
+        var prevBmsSnapshot = ctx.Bookmarks.ToList();
+        if (ctx.Bookmarks.Count < 3)
+        {
+            ctx.Bookmarks.Add(new BookmarkItem
+            {
+                Type = "folder",
+                Name = "Araçlar",
+                Children = new List<BookmarkItem>
+                {
+                    new() { Type = "bookmark", Name = "GitHub", Url = "https://github.com/edizdar/ED-Browser" },
+                    new() { Type = "bookmark", Name = "Cloudflare DNS", Url = "https://1.1.1.1" }
+                }
+            });
+            ctx.Bookmarks.Add(new BookmarkItem { Type = "bookmark", Name = "Erol Dizdar", Url = "https://www.eroldizdar.tr" });
+        }
+        using (var bmMgrDlg = new BookmarkManagerDialog(ctx, palette, _ => { }, _ => { }, () => { }))
+        {
+            bmMgrDlg.StartPosition = FormStartPosition.Manual;
+            bmMgrDlg.Location = new Point(-32000, -32000);
+            bmMgrDlg.Show();
+            Application.DoEvents();
+            using var bmp = new Bitmap(bmMgrDlg.Width, bmMgrDlg.Height);
+            bmMgrDlg.DrawToBitmap(bmp, new Rectangle(0, 0, bmMgrDlg.Width, bmMgrDlg.Height));
+            bmp.Save(Path.Combine(outDir, "bookmark_manager.png"), ImageFormat.Png);
+            bmMgrDlg.Close();
+        }
+        ctx.Bookmarks.Clear();
+        ctx.Bookmarks.AddRange(prevBmsSnapshot);
+
+        using var dlg = new SettingsDialog(ctx, palette, () => { }, () => { });
         dlg.StartPosition = FormStartPosition.Manual;
         dlg.Location = new Point(-32000, -32000);
         dlg.Show();

@@ -518,8 +518,8 @@ public sealed class ImportDialog : Form
         var p = palette ?? ThemeService.Dark;
         AutoScaleMode = AutoScaleMode.Dpi;
         AutoScaleDimensions = new SizeF(96F, 96F);
-        Text = "Diğer Tarayıcıdan İçe Aktar";
-        Size = new Size(470, 310);
+        Text = "Yer İmleri & Şifre İçe / Dışa Aktar";
+        Size = new Size(520, 485);
         StartPosition = FormStartPosition.CenterParent;
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
@@ -536,15 +536,119 @@ public sealed class ImportDialog : Form
             WrapContents = false
         };
 
-        var bmLbl = new Label
+        // 1. Auto-detect installed browsers
+        var autoLbl = new Label
         {
-            Text = "Yer İmleri (Chrome, Edge, Firefox HTML veya JSON):",
+            Text = "Kurulu Tarayıcılardan Otomatik Yer İmi Çek (Chrome, Edge, Brave, Opera):",
             Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
             AutoSize = true,
-            Margin = new Padding(0, 0, 0, 8)
+            Margin = new Padding(0, 0, 0, 8),
+            UseMnemonic = false
+        };
+        var sources = ImportService.DetectInstalledBrowserBookmarkSources();
+        var autoStatus = new Label { AutoSize = true, ForeColor = p.Green, Font = new Font("Segoe UI", 8.75f), Margin = new Padding(0, 6, 0, 10) };
+
+        var directToBarChk = new CheckBox
+        {
+            Text = "Doğrudan Yer İmi Çubuğuna aktar (tek klasöre sarmadan)",
+            Checked = ctx.Bookmarks.Count == 0,
+            AutoSize = true,
+            ForeColor = p.TextSecondary,
+            Font = new Font("Segoe UI", 8.75f),
+            Margin = new Padding(0, 0, 0, 10)
+        };
+
+        stack.Controls.Add(autoLbl);
+        if (sources.Count > 0)
+        {
+            var autoRow = new FlowLayoutPanel
+            {
+                FlowDirection = FlowDirection.LeftToRight,
+                WrapContents = false,
+                Width = 460,
+                Height = 40,
+                Margin = new Padding(0)
+            };
+            var srcCombo = new ComboBox
+            {
+                Width = 290,
+                Height = 36,
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                DrawMode = DrawMode.OwnerDrawFixed,
+                ItemHeight = 26,
+                BackColor = p.SurfaceBg,
+                ForeColor = p.TextPrimary,
+                Font = new Font("Segoe UI", 9.25f),
+                FlatStyle = FlatStyle.Flat,
+                Margin = new Padding(0, 2, 10, 0)
+            };
+            srcCombo.DrawItem += (_, e) =>
+            {
+                if (e.Index < 0) return;
+                bool sel = (e.State & DrawItemState.Selected) != 0;
+                using var br = new SolidBrush(sel ? p.HoverBg : p.SurfaceBg);
+                e.Graphics.FillRectangle(br, e.Bounds);
+                TextRenderer.DrawText(e.Graphics, srcCombo.Items[e.Index]?.ToString() ?? "", srcCombo.Font,
+                    new Rectangle(e.Bounds.X + 8, e.Bounds.Y, e.Bounds.Width - 16, e.Bounds.Height),
+                    p.TextPrimary, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+            };
+            foreach (var s in sources)
+                srcCombo.Items.Add(s.DisplayName);
+            srcCombo.SelectedIndex = 0;
+
+            var autoBtn = new ModernButton { Text = "Otomatik İçe Aktar", Primary = true, Width = 156, Height = 36, Margin = new Padding(0) };
+            autoBtn.ApplyTheme(p);
+            autoBtn.Click += (_, _) =>
+            {
+                var chosen = sources[Math.Clamp(srcCombo.SelectedIndex, 0, sources.Count - 1)];
+                try
+                {
+                    int count = ImportService.ImportFromDetectedBrowser(chosen, ctx.Bookmarks, wrapInFolder: !directToBarChk.Checked);
+                    ctx.Storage.SaveBookmarks(ctx.Bookmarks);
+                    onBookmarksImported();
+                    autoStatus.ForeColor = count > 0 ? p.Green : p.TextSecondary;
+                    autoStatus.Text = count > 0
+                        ? $"{chosen.DisplayName}: {count} yer imi klasörleriyle aktarıldı."
+                        : $"{chosen.DisplayName} içinde yer imi bulunamadı.";
+                }
+                catch (Exception ex)
+                {
+                    autoStatus.ForeColor = p.Red;
+                    autoStatus.Text = "Hata: " + ex.Message;
+                }
+            };
+            autoRow.Controls.Add(srcCombo);
+            autoRow.Controls.Add(autoBtn);
+            stack.Controls.Add(autoRow);
+        }
+        else
+        {
+            autoStatus.ForeColor = p.TextMuted;
+            autoStatus.Text = "Bu bilgisayarda yüklü Chrome/Edge/Brave yer imi dosyası tespit edilemedi.";
+        }
+        stack.Controls.Add(autoStatus);
+        stack.Controls.Add(directToBarChk);
+
+        // 2. File Import & HTML Export
+        var bmLbl = new Label
+        {
+            Text = "Yer İmleri Dosyası (HTML veya JSON — Klasör Yapılı):",
+            Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
+            AutoSize = true,
+            Margin = new Padding(0, 0, 0, 8),
+            UseMnemonic = false
         };
         var bmRes = new Label { AutoSize = true, ForeColor = p.Green, Font = new Font("Segoe UI", 8.75f), Margin = new Padding(0, 6, 0, 14) };
-        var bmBtn = new ModernButton { Text = "Yer İmi Dosyası Seç", Primary = true, Width = 410, Height = 38 };
+
+        var bmRow = new FlowLayoutPanel
+        {
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = false,
+            Width = 460,
+            Height = 40,
+            Margin = new Padding(0)
+        };
+        var bmBtn = new ModernButton { Text = "HTML / JSON İçe Aktar", Primary = true, Width = 225, Height = 38, Margin = new Padding(0, 0, 10, 0) };
         bmBtn.ApplyTheme(p);
         bmBtn.Click += (_, _) =>
         {
@@ -552,11 +656,11 @@ public sealed class ImportDialog : Form
             if (ofd.ShowDialog(this) != DialogResult.OK) return;
             try
             {
-                int count = ImportService.ImportBookmarksFromFile(ofd.FileName, ctx.Bookmarks);
+                int count = ImportService.ImportBookmarksFromFile(ofd.FileName, ctx.Bookmarks, wrapInFolder: !directToBarChk.Checked);
                 ctx.Storage.SaveBookmarks(ctx.Bookmarks);
                 onBookmarksImported();
-                bmRes.ForeColor = p.Green;
-                bmRes.Text = $"{count} yer imi başarıyla aktarıldı.";
+                bmRes.ForeColor = count > 0 ? p.Green : p.TextSecondary;
+                bmRes.Text = count > 0 ? $"{count} yer imi klasör yapısıyla aktarıldı." : "Geçerli yer imi bulunamadı.";
             }
             catch (Exception ex)
             {
@@ -565,15 +669,43 @@ public sealed class ImportDialog : Form
             }
         };
 
+        var expBtn = new ModernButton { Text = "HTML Olarak Dışa Aktar", Width = 225, Height = 38, Margin = new Padding(0) };
+        expBtn.ApplyTheme(p);
+        expBtn.Click += (_, _) =>
+        {
+            using var sfd = new SaveFileDialog
+            {
+                Title = "Yer İmlerini HTML Olarak Dışa Aktar",
+                Filter = "HTML Yer İmleri|*.html",
+                FileName = $"ED_Browser_Yer_Imleri_{DateTime.Now:yyyyMMdd}.html"
+            };
+            if (sfd.ShowDialog(this) != DialogResult.OK) return;
+            try
+            {
+                ImportService.ExportBookmarksToHtml(ctx.Bookmarks, sfd.FileName);
+                bmRes.ForeColor = p.Green;
+                bmRes.Text = "Yer imleri HTML dosyasına dışa aktarıldı.";
+            }
+            catch (Exception ex)
+            {
+                bmRes.ForeColor = p.Red;
+                bmRes.Text = "Hata: " + ex.Message;
+            }
+        };
+        bmRow.Controls.Add(bmBtn);
+        bmRow.Controls.Add(expBtn);
+
+        // 3. Passwords CSV
         var pwLbl = new Label
         {
             Text = "Şifreler (Chrome / Edge dışa aktarılan CSV):",
             Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
             AutoSize = true,
-            Margin = new Padding(0, 0, 0, 8)
+            Margin = new Padding(0, 0, 0, 8),
+            UseMnemonic = false
         };
         var pwRes = new Label { AutoSize = true, ForeColor = p.Green, Font = new Font("Segoe UI", 8.75f), Margin = new Padding(0, 6, 0, 0) };
-        var pwBtn = new ModernButton { Text = "Şifre CSV Dosyası Seç", Width = 410, Height = 38 };
+        var pwBtn = new ModernButton { Text = "Şifre CSV Dosyası Seç", Width = 460, Height = 38 };
         pwBtn.ApplyTheme(p);
         pwBtn.Click += (_, _) =>
         {
@@ -592,7 +724,7 @@ public sealed class ImportDialog : Form
             }
         };
 
-        stack.Controls.AddRange(new Control[] { bmLbl, bmBtn, bmRes, pwLbl, pwBtn, pwRes });
+        stack.Controls.AddRange(new Control[] { bmLbl, bmRow, bmRes, pwLbl, pwBtn, pwRes });
         Controls.Add(stack);
     }
 }

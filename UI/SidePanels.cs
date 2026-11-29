@@ -20,6 +20,8 @@ public sealed class SidePanelHost : Panel
     public event Action<string>? NavigateRequested;
     public event Action<string>? OpenNewTabRequested;
     public event Action? BookmarksChanged;
+    public event Action? OpenBookmarkManagerRequested;
+    public event Action? ImportRequested;
 
     public string ActiveMode => Visible ? _activeMode : string.Empty;
 
@@ -144,11 +146,94 @@ public sealed class SidePanelHost : Panel
             }
         });
 
+        var actionBar = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            Height = 38,
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = false,
+            BackColor = _palette.SurfaceBg,
+            Padding = new Padding(0, 0, 0, 6)
+        };
+
+        ModernButton MakeCompactBtn(string text, bool primary = false)
+        {
+            var b = new ModernButton { Text = text, Primary = primary, Height = 30, Margin = new Padding(0, 0, 6, 0) };
+            b.ApplyTheme(_palette);
+            b.FitWidthToText(68, 18);
+            return b;
+        }
+
+        var manageBtn = MakeCompactBtn("Yönet / Düzenle", primary: true);
+        manageBtn.Click += (_, _) => OpenBookmarkManagerRequested?.Invoke();
+
+        var addBtn = MakeCompactBtn("+ Ekle");
+        addBtn.Click += (_, _) =>
+        {
+            using var dlg = new BookmarkEditDialog(_ctx.Bookmarks, null, "", "https://", _palette, () =>
+            {
+                _ctx.Storage.SaveBookmarks(_ctx.Bookmarks);
+                BookmarksChanged?.Invoke();
+            });
+            if (dlg.ShowDialog(FindForm()) == DialogResult.OK)
+            {
+                _ctx.Storage.SaveBookmarks(_ctx.Bookmarks);
+                BookmarksChanged?.Invoke();
+                RenderBookmarks();
+            }
+        };
+
+        var ioBtn = MakeCompactBtn("İçe / Dışa Aktar ▾");
+        ioBtn.Margin = new Padding(0);
+        ioBtn.Click += (_, _) =>
+        {
+            var ioMenu = new ContextMenuStrip { Renderer = new ModernMenuRenderer(_palette), ShowImageMargin = false, Padding = new Padding(4) };
+            ioMenu.Items.Add("Yer İmlerini İçe Aktar…", null, (_, _) => ImportRequested?.Invoke());
+            ioMenu.Items.Add("HTML Olarak Dışa Aktar…", null, (_, _) =>
+            {
+                using var sfd = new SaveFileDialog
+                {
+                    Title = "Yer İmlerini HTML Olarak Dışa Aktar",
+                    Filter = "HTML Yer İmleri|*.html",
+                    FileName = $"ED_Browser_Yer_Imleri_{DateTime.Now:yyyyMMdd}.html"
+                };
+                if (sfd.ShowDialog(FindForm()) == DialogResult.OK)
+                {
+                    try
+                    {
+                        ImportService.ExportBookmarksToHtml(_ctx.Bookmarks, sfd.FileName);
+                        MessageBox.Show(FindForm(), $"Yer imleri dışa aktarıldı:\n{sfd.FileName}", "Dışa Aktarım", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    }
+                    catch (Exception ex)
+                    {
+                        MessageBox.Show(FindForm(), "Dışa aktarım hatası:\n" + ex.Message, "Hata", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    }
+                }
+            });
+            ioMenu.Show(ioBtn, new Point(0, ioBtn.Height));
+        };
+
+        actionBar.Controls.AddRange(new Control[] { manageBtn, addBtn, ioBtn });
+
         if (_ctx.Bookmarks.Count == 0)
         {
-            AddEmptyLabel("Henüz yer imi eklenmemiş.");
+            var emptyLbl = new Label
+            {
+                Text = "Henüz yer imi eklenmemiş.\n'+ Ekle' veya 'İçe / Dışa Aktar' ile başlayabilirsiniz.",
+                Dock = DockStyle.Fill,
+                TextAlign = ContentAlignment.MiddleCenter,
+                ForeColor = _palette.TextMuted,
+                Font = new Font("Segoe UI", 9.25f)
+            };
+            _body.Controls.Add(emptyLbl);
+            _body.Controls.Add(actionBar);
             return;
         }
+
+        var searchWrap = new Panel { Dock = DockStyle.Top, Height = 40, Padding = new Padding(0, 0, 0, 6), BackColor = _palette.SurfaceBg };
+        var searchBox = new RoundedTextBox { Dock = DockStyle.Fill, PlaceholderText = "Yer imlerinde ara…", Height = 32 };
+        searchBox.ApplyTheme(_palette, elevated: true);
+        searchWrap.Controls.Add(searchBox);
 
         var tree = new TreeView
         {
@@ -163,20 +248,43 @@ public sealed class SidePanelHost : Panel
             AllowDrop = true
         };
 
-        void Populate(List<BookmarkItem> items, TreeNodeCollection nodes)
+        bool MatchesFilter(BookmarkItem item, string q)
+        {
+            if (string.IsNullOrEmpty(q)) return true;
+            if (!item.IsFolder)
+                return item.Name.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                       item.Url.Contains(q, StringComparison.OrdinalIgnoreCase);
+            return item.Name.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                   item.Children.Any(c => MatchesFilter(c, q));
+        }
+
+        void Populate(List<BookmarkItem> items, TreeNodeCollection nodes, string q)
         {
             foreach (var item in items)
             {
+                if (!MatchesFilter(item, q)) continue;
                 var label = item.IsFolder ? $"📁  {item.Name}" : $"🔖  {(string.IsNullOrWhiteSpace(item.Name) ? item.Url : item.Name)}";
                 var tn = new TreeNode(label) { Tag = item };
                 if (item.IsFolder)
-                    Populate(item.Children, tn.Nodes);
+                {
+                    var childQ = item.Name.Contains(q, StringComparison.OrdinalIgnoreCase) ? "" : q;
+                    Populate(item.Children, tn.Nodes, childQ);
+                }
                 nodes.Add(tn);
             }
         }
 
-        Populate(_ctx.Bookmarks, tree.Nodes);
-        tree.ExpandAll();
+        void RefreshTree()
+        {
+            tree.BeginUpdate();
+            tree.Nodes.Clear();
+            Populate(_ctx.Bookmarks, tree.Nodes, searchBox.Text.Trim());
+            tree.ExpandAll();
+            tree.EndUpdate();
+        }
+
+        searchBox.Inner.TextChanged += (_, _) => RefreshTree();
+        RefreshTree();
 
         var ctxMenu = new ContextMenuStrip { Renderer = new ModernMenuRenderer(_palette) };
         tree.NodeMouseClick += (_, e) =>
@@ -194,6 +302,7 @@ public sealed class SidePanelHost : Panel
                 if (!rightBm.IsFolder)
                 {
                     ctxMenu.Items.Add("Aç", null, (_, _) => NavigateRequested?.Invoke(rightBm.Url));
+                    ctxMenu.Items.Add("Yeni Sekmede Aç", null, (_, _) => OpenNewTabRequested?.Invoke(rightBm.Url));
                     ctxMenu.Items.Add("URL Kopyala", null, (_, _) => Clipboard.SetText(rightBm.Url));
                     ctxMenu.Items.Add("Düzenle", null, (_, _) =>
                     {
@@ -242,7 +351,11 @@ public sealed class SidePanelHost : Panel
             }
         };
 
-        tree.ItemDrag += (_, e) => { if (e.Item is TreeNode tn) tree.DoDragDrop(tn, DragDropEffects.Move); };
+        tree.ItemDrag += (_, e) =>
+        {
+            if (string.IsNullOrWhiteSpace(searchBox.Text) && e.Item is TreeNode tn)
+                tree.DoDragDrop(tn, DragDropEffects.Move);
+        };
         tree.DragEnter += (_, e) =>
         {
             if (e.Data?.GetData(typeof(TreeNode)) is TreeNode)
@@ -295,6 +408,8 @@ public sealed class SidePanelHost : Panel
         };
 
         _body.Controls.Add(tree);
+        _body.Controls.Add(searchWrap);
+        _body.Controls.Add(actionBar);
     }
 
     private void RenderDownloads()

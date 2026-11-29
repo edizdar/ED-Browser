@@ -2,6 +2,22 @@
 
 ---
 
+## v5.0.2 — Tam Özellikli Yer İmleri Yöneticisi, Sürüklenebilir Klasör Menüsü, Otomatik Tarayıcı İçe Aktarımı & Açılış Çubuğu Düzeltmesi
+- 🔖 **Tam Özellikli Yer İmleri Yöneticisi (`UI/BookmarkManagerDialog.cs` — `Ctrl+Shift+O`):**
+  - Sol tarafta sürükle-bırak destekli klasör ağacı, sağ tarafta koyu/aydınlık temaya tam uyumlu **`ListView` içi sürükle-bırak** (sıralama ve klasöre bırakma), anlık başlık/URL araması, **`+ Yer İmi`**, **`+ Klasör`**, **`Düzenle`**, **`Yukarı` / `Aşağı`**, **`Sil`** ve tek tıkla **`İçe Aktar ▾`** / **`Dışa Aktar (HTML)`**.
+  - **Ayarlar → Genel**, **Sağ Yer İmleri Paneli** ve **`⋮` Menü** içinden doğrudan erişim (`Yer İmleri Yöneticisi` ve ayrı **`Yer İmi Çubuğunu Göster / Gizle` (`Ctrl+Shift+B`)** satırları).
+- 🖱️ **Sürüklenebilir Klasör Açılır Menüsü (`UI/BookmarkFolderPopup.cs`) & Tek Tıkla Dışarı Çıkarma:**
+  - Yer imi çubuğundaki klasörler artık statik menü yerine kaydırılabilir ve **tam sürükle-bırak destekli özel `BookmarkFolderPopup`** ile açılır; öğeleri klasör içinde sıralayabilir, alt klasörlere bırakabilir veya yukarıdaki **Yer İmi Çubuğu üzerine sürükleyip** doğrudan çubuğa çıkarabilirsiniz.
+  - Klasörlere sağ tıklayarak **`İçeriği Çubuğa Çıkar`** seçeneğiyle içindeki tüm yer imlerini ve alt klasörleri tek tıkla çubuğa dizebilirsiniz.
+- 📥 **Klasör Yapısını Koruyan İçe/Dışa Aktarım & Otomatik Tarayıcı Algılama (`Services/ImportService.cs`):**
+  - Chrome, Edge, Brave, Opera, Opera GX, Yandex ve Vivaldi profillerini (`Default`, `Profile 1..3`) otomatik algılayıp tek tıkla çeker (`Doğrudan Yer İmi Çubuğuna aktar` seçeneğiyle).
+  - Netscape HTML, Chromium native `Bookmarks` JSON ve Firefox JSON içe aktarımları tüm iç içe klasör yapısını korur; tüm yer imleri standart Netscape HTML biçiminde dışa aktarılabilir.
+- 🐛 **Açılışta Yer İmleri Çubuğu Görünürlük & Capture Düzeltmesi:**
+  - Tarayıcı kapanıp açıldığında `MainForm` yapıcısındaki `Control.Visible` kontrolü yüzünden yer imi çubuğunun boş görünmesine yol açan hata düzeltildi (`ShowBookmarkBar` ayarı doğrudan kontrol edilir ve `Shown` olayında yeniden hesaplanır).
+  - Çubukta klasör menüsü açıkken sürüklemeye başlandığında `Capture`'ın kesilmesine ve `ToolTip` çakışmasına yol açan durum giderildi.
+
+---
+
 ## v5.0.1 — Yenilenen Çoklu Çözünürlüklü Uygulama Simgesi, Arayüz Amblemi & Tam Web/GitHub Dokümantasyonu
 - 🎨 **Yeni Uygulama İkonu (`Assets/edbrowser.ico` & `Assets/edbrowser.png`):**
   - `v3.1.8` sürümündeki 3B metalik mavi-gümüş **"ED"** küre amblemi modern Windows 11 tasarım diliyle yeniden işlendi; 16 px'ten 256 px'e kadar 7 katmanlı hibrit DIB+PNG `.ico` paketi oluşturuldu.

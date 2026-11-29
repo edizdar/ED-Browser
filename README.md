@@ -1,14 +1,15 @@
 <div align="center">
   <img src="Assets/edbrowser.png" width="88" alt="ED Browser Logo" />
-  <h1>ED Browser v5.0.1</h1>
+  <h1>ED Browser v5.0.2</h1>
   <p>
     <strong>Reklam yok, izleme yok, telemetri yok, gereksiz RAM tüketimi yok.</strong><br/>
     Chromium (Edge WebView2) motoruyla tam web uyumlu; <strong>Yeniden Başlatmasız Anlık VPN + Kill Switch + Bölge Filtresi</strong>,
+    <strong>Tam Özellikli Yer İmleri Yöneticisi &amp; Sürüklenebilir Klasörler</strong>,
     <strong>Bölünmüş Ekran (Split View)</strong>, <strong>Dikey Sekmeler &amp; Sekme Grupları</strong>, <strong>Oturum Kurtarma</strong>,
     <strong>Çoklu Kullanıcı Profili</strong>, <strong>Okuyucu Modu</strong>, <strong>PiP</strong> ve <strong>Görev Yöneticisi</strong> sunan açık kaynak Windows tarayıcısı.
   </p>
 
-  [![Sürüm](https://img.shields.io/badge/S%C3%BCr%C3%BCm-v5.0.1-38bdf8?style=flat-square)](https://github.com/edizdar/ED-Browser/releases/latest)
+  [![Sürüm](https://img.shields.io/badge/S%C3%BCr%C3%BCm-v5.0.2-38bdf8?style=flat-square)](https://github.com/edizdar/ED-Browser/releases/latest)
   [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20(x64)-818cf8?style=flat-square)](https://github.com/edizdar/ED-Browser/releases)
   [![Gizlilik](https://img.shields.io/badge/Telemetri-S%C4%B1f%C4%B1r%20(PRIVACY.md)-34d399?style=flat-square)](PRIVACY.md)
   [![Web](https://img.shields.io/badge/Web%20Sayfas%C4%B1-eroldizdar.tr-f59e0b?style=flat-square)](https://www.eroldizdar.tr/p/ed-browser.html)
@@ -23,8 +24,8 @@
 
 | Sürüm | Dosya | Boyut | Açıklama |
 | :--- | :--- | :--- | :--- |
-| 🛠️ **Kurulum Sürümü (Önerilen)** | `ED.Browser.Setup.5.0.1.exe` | **~3,76 MB** | Kurulum sihirbazı, yeni uygulama simgesi, Masaüstü & Başlat Menüsü kısayolları, Windows Programlar listesi ve `Uninstall.exe` içerir. Profil verileri `%LOCALAPPDATA%\EDBrowser4` altında saklanır. |
-| 🎒 **Taşınabilir (Portable) Sürüm** | `ED.Browser.5.0.1.Portable.exe` | **~2,77 MB** | Kurulum gerektirmez, USB veya herhangi bir klasörden çalışır. Tüm veriler yanındaki `EDBrowserData` klasöründe tutulur. |
+| 🛠️ **Kurulum Sürümü (Önerilen)** | `ED.Browser.Setup.5.0.2.exe` | **~3,81 MB** | Kurulum sihirbazı, uygulama simgesi, Masaüstü & Başlat Menüsü kısayolları, Windows Programlar listesi ve `Uninstall.exe` içerir. Profil verileri `%LOCALAPPDATA%\EDBrowser4` altında saklanır. |
+| 🎒 **Taşınabilir (Portable) Sürüm** | `ED.Browser.5.0.2.Portable.exe` | **~2,83 MB** | Kurulum gerektirmez, USB veya herhangi bir klasörden çalışır. Tüm veriler yanındaki `EDBrowserData` klasöründe tutulur. |
 
 > **Önkoşul:** Windows 10/11'de yerleşik **Microsoft Edge WebView2** ve **.NET 10 Desktop Runtime (x64)** kullanır.
 
@@ -52,19 +53,19 @@ Yeni **"ED"** küre amblemi, adres çubuğu yanında **`VPN`** rozeti, **Okuyucu
 | :---: | :---: | :---: |
 | ![Eklentiler ve Mağaza](docs/screenshots/extensions_dialog.png) | ![Kurulum Sihirbazı](docs/screenshots/setup-wizard.png) | ![Verileri Temizle](docs/screenshots/clear_data_dialog.png) |
 
-### Modern 2 Sütunlu Ayarlar, Geçmiş & Yer İmi Düzenleme
-| Ayarlar — Genel | Ayarlar — Gizlilik, VPN & Ağ | Geçmiş Paneli |
+### Modern 2 Sütunlu Ayarlar, Yer İmleri Yöneticisi & Geçmiş
+| Yer İmleri Yöneticisi (`Ctrl+Shift+O`) | Ayarlar — Genel | Geçmiş Paneli |
 | :---: | :---: | :---: |
-| ![Ayarlar Genel](docs/screenshots/settings_general.png) | ![Ayarlar Gizlilik](docs/screenshots/settings_privacy.png) | ![ED Browser Geçmiş Paneli](docs/screenshots/history_panel.png) |
+| ![Yer İmleri Yöneticisi](docs/screenshots/bookmark_manager.png) | ![Ayarlar Genel](docs/screenshots/settings_general.png) | ![ED Browser Geçmiş Paneli](docs/screenshots/history_panel.png) |
 
 ---
 
-## ⚡ v3.1.8 (Electron) vs v5.0.1 (WinForms + WebView2) Karşılaştırması
+## ⚡ v3.1.8 (Electron) vs v5.0.2 (WinForms + WebView2) Karşılaştırması
 
-| Ölçüt | ED Browser v3.1.8 (Electron) | ED Browser v5.0.1 (WinForms + WebView2) |
+| Ölçüt | ED Browser v3.1.8 (Electron) | ED Browser v5.0.2 (WinForms + WebView2) |
 | :--- | :--- | :--- |
-| **Taşınabilir `.exe` Boyutu** | 72,67 MB | **~2,77 MB** (**%96,2 daha küçük**) |
-| **Kurulum `.exe` Boyutu** | 73,00 MB | **~3,76 MB** (**%94,8 daha küçük**) |
+| **Taşınabilir `.exe` Boyutu** | 72,67 MB | **~2,83 MB** (**%96,1 daha küçük**) |
+| **Kurulum `.exe` Boyutu** | 73,00 MB | **~3,81 MB** (**%94,8 daha küçük**) |
 | **Çalıştırılınca Açılan Disk Alanı** | 251,72 MB | **~2,8–3,8 MB** (sistem WebView2 paylaşılır) |
 | **Arayüz Motoru** | Ekstra Chromium Renderer süreci | **Saf yerel WinForms GDI+** (0 ekstra renderer) |
 | **Sekme & Üretkenlik** | Temel yatay sekme | **Oturum Kurtarma + Dikey Sekmeler + Renkli Sekme Grupları + Bölünmüş Ekran (Split View) + Canlı Omnibox Otomatik Tamamlama** |
@@ -92,6 +93,9 @@ Yeni **"ED"** küre amblemi, adres çubuğu yanında **`VPN`** rozeti, **Okuyucu
   - `Ayarlar → Gizlilik & Ağ` içinden güncellenebilen Peter Lowe / EasyList alan adı filtreleri, boş reklam kutularını gizleyen kozmetik CSS ve adres çubuğundaki kilit ikonundan site bazlı **Reklam Engelleyici Duraklatma / HTTPS-Only İstisnası**.
 - **Çoklu Profil, Okuyucu Modu (`Ctrl+Alt+R`), Medya Merkezi, PiP & Görev Yöneticisi (`Shift+Esc`):**
   - Ayrı çerez, şifre, yer imi ve eklenti verisine sahip **Çoklu Kullanıcı Profilleri (`--profile`)**, dikkat dağıtmayan **Okuyucu Modu**, arka plan medya duraklatma + **Resim İçinde Resim (PiP)**, sekme/işlem RAM & CPU izleyen **Görev Yöneticisi** ve gerçek site **Favicon Önbelleği**.
+- **Tam Özellikli Yer İmleri Yöneticisi (`Ctrl+Shift+O`), Sürüklenebilir Klasörler & Otomatik İçe Aktarım:**
+  - Çubukta, sürüklenebilir açılır klasör menülerinde (`BookmarkFolderPopup`) ve Yönetici listesinde her noktada sürükle-bırak sıralama; açık klasörlerden doğrudan yer imi çubuğuna sürükleme veya tek tıkla `İçeriği Çubuğa Çıkar`.
+  - Kurulu **Chrome, Edge, Brave, Opera, Yandex ve Vivaldi** tarayıcılarından tek tıkla otomatik çekme + klasör yapısını koruyan HTML/JSON İçe ve HTML Dışa Aktarım.
 - **Gerçek Chrome Tarzı CDP DevTools (`F12`) & Chromium Eklenti Desteği (`Ctrl+Shift+E`):**
   - Öğeler (canlı CSS editörü), Konsol REPL, Ağ, Depo, Kaynak, Öğe Seçici (`Ctrl+Shift+C`), Cihaz Emülasyonu; Chrome Web Store / Edge Add-ons tek tık **`ED Browser'a Ekle`** ve araç çubuğundan eklenti popup pencereleri.
 

@@ -32,6 +32,7 @@ public sealed class AppMenuState
     public Action? DuplicateTab { get; init; }
 
     public Action? OpenBookmarks { get; init; }
+    public Action? OpenBookmarkManager { get; init; }
     public Action? ShowBookmarkBarAction { get; init; }
     public Action? ToggleBookmarkBar { get; init; }
     public Action? ToggleLeftSidebar { get; init; }
@@ -155,7 +156,8 @@ public sealed class AppMenuPopup : Form
         y = AddActionRow(y, VectorIcon.NewWindow, "Sekmeyi Çoğalt", "", true, _state.DuplicateTab);
         y = AddSeparator(y);
 
-        y = BuildBookmarksRow(y, sc);
+        y = AddActionRow(y, VectorIcon.Bookmark, "Yer İmleri Yöneticisi", "Ctrl+Shift+O", true, _state.OpenBookmarkManager ?? _state.OpenBookmarks);
+        y = AddActionRow(y, VectorIcon.Sliders, _state.ShowBookmarkBar ? "Yer İmi Çubuğunu Gizle" : "Yer İmi Çubuğunu Göster", "Ctrl+Shift+B", true, _state.ToggleBookmarkBar);
         y = AddActionRow(y, VectorIcon.History, "Geçmiş", "Ctrl+H", true, _state.OpenHistory);
         y = AddActionRow(y, VectorIcon.Download, "İndirilenler", "Ctrl+Shift+J", true, _state.OpenDownloads);
         y = AddActionRow(y, VectorIcon.Puzzle, "Eklentiler ve Mağaza", "Ctrl+Shift+E", true, _state.OpenExtensions);
@@ -182,7 +184,7 @@ public sealed class AppMenuPopup : Form
         y = AddActionRow(y, VectorIcon.Trash, "Tarama Verilerini Temizle", "Ctrl+Shift+Del", true, _state.ClearBrowsingData);
         y = AddActionRow(y, VectorIcon.Bolt, "RAM Optimize Et", "", true, _state.OptimizeRam);
         y = AddActionRow(y, VectorIcon.Activity, "Görev Yöneticisi", "Shift+Esc", true, _state.OpenTaskManager);
-        y = AddActionRow(y, VectorIcon.Import, "Diğer Tarayıcıdan İçe Aktar", "", true, _state.ImportData);
+        y = AddActionRow(y, VectorIcon.Import, "Yer İmleri & Şifre İçe Aktar", "", true, _state.ImportData);
         y = AddActionRow(y, VectorIcon.Terminal, "Geliştirici Araçları", "F12", true, _state.ToggleDevTools);
         y = AddSeparator(y);
 
@@ -324,45 +326,6 @@ public sealed class AppMenuPopup : Form
         _scrollHost.Controls.Add(card);
         MaxItemRightEdge = Math.Max(MaxItemRightEdge, card.Right);
         return y + card.Height + 4;
-    }
-
-    private int BuildBookmarksRow(int y, float sc)
-    {
-        int rowW = _menuWidth - 14;
-        var row = new Panel
-        {
-            Location = new Point(7, y),
-            Size = new Size(rowW, 30),
-            BackColor = _p.SurfaceBg,
-            Cursor = Cursors.Hand
-        };
-
-        bool hovered = false;
-        row.MouseEnter += (_, _) => { hovered = true; row.Invalidate(); };
-        row.MouseLeave += (_, _) => { hovered = false; row.Invalidate(); };
-        row.MouseUp += (_, e) => { if (e.Button == MouseButtons.Left) InvokeAction(_state.OpenBookmarks); };
-        row.Paint += (_, e) => PaintMenuRow(e.Graphics, row.ClientRectangle, hovered, VectorIcon.Bookmark, "Yer İmleri", "Ctrl+Shift+O", true, false, sc, rightReserve: 68);
-
-        var barToggle = new IconButton
-        {
-            IconType = VectorIcon.None,
-            LabelText = _state.ShowBookmarkBar ? "Çubuk ✓" : "Çubuk",
-            CornerRadius = 6,
-            Location = new Point(rowW - 76, 3),
-            Size = new Size(72, 24),
-            Font = new Font("Segoe UI", 7.75f, FontStyle.Bold),
-            NormalBg = _state.ShowBookmarkBar ? _p.HoverBg : _p.ElevatedBg,
-            HoverBg = _p.HoverBg,
-            IconColor = _state.ShowBookmarkBar ? _p.Accent : _p.TextMuted,
-            BorderColor = _state.ShowBookmarkBar ? _p.Accent : _p.Border
-        };
-        barToggle.Click += (_, _) => InvokeAction(_state.ToggleBookmarkBar);
-
-        row.Controls.Add(barToggle);
-        _scrollHost.Controls.Add(row);
-        MenuItemCount++;
-        MaxItemRightEdge = Math.Max(MaxItemRightEdge, row.Right);
-        return y + 31;
     }
 
     private int BuildZoomRow(int y, float sc)
