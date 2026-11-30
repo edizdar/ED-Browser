@@ -1,4 +1,4 @@
-# 🔒 ED Browser — Şeffaflık & Gizlilik Raporu (`v5.0.2`)
+# 🔒 ED Browser — Şeffaflık & Gizlilik Raporu (`v5.0.3`)
 
 Bu belge **ED Browser** uygulamasının tam olarak hangi verileri topladığını, neleri **kesinlikle toplamadığını**, hangi gizlilik/VPN korumalarını sunduğunu ve kullandığı **Chromium (Edge WebView2)** motorunun sınırlarını şeffaf biçimde açıklar.
 
@@ -19,7 +19,7 @@ Bu belge **ED Browser** uygulamasının tam olarak hangi verileri topladığın�
 
 ---
 
-## 3. Yerleşik Gizlilik Kalkanı Özellikleri (`v5.0.2`)
+## 3. Yerleşik Gizlilik Kalkanı Özellikleri (`v5.0.3`)
 | Koruma Katmanı | Ne Yapar? | Varsayılan Durum |
 | :--- | :--- | :--- |
 | **Reklam & İzleyici Engelleyici** | 150+ reklam, analitik ve telemetri alan adını sayfa yüklenmeden `204 Blocked` ile keser (`AdBlockerService`). | ✅ Açık |
@@ -49,6 +49,7 @@ ED Browser yalnızca sizin açtığınız web sayfaları dışında şu opsiyone
 - **Ücretsiz VPN Sunucu Tarayıcısı (`Sunucu Bul`):** Yalnızca `Sunucu Bul` butonuna bastığınızda veya ücretsiz modda VPN'i ilk kez açtığınızda `api.proxyscrape.com`, `proxylist.geonode.com` ve doğrulama için `https://cloudflare.com/cdn-cgi/trace` sorgulanır.
 - **IP Test Aracı:** Yalnızca `IP Test Et` butonuna bastığınızda `https://cloudflare.com/cdn-cgi/trace` üzerinden çıkış IP adresinizi gösterir.
 - **Eklenti Kurulumu:** Yalnızca siz bir mağaza eklentisini kurmayı seçtiğinizde `clients2.google.com` veya `edge.microsoft.com` üzerinden `.crx` paketini indirir.
+- **Sayfa / Seçim Çevirisi (İsteğe Bağlı):** Yalnızca siz **`A文` Çevir** butonuna veya sağ tık çeviri seçeneğine tıkladığınızda seçili metni/sayfa metnini çevirmek için `translate.googleapis.com` (yedek `api.mymemory.translated.net`) sorgulanır; otomatik arka plan gönderimi yoktur.
 
 ---
 

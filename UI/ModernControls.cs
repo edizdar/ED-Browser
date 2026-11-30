@@ -70,7 +70,8 @@ public enum VectorIcon
     Users,
     Activity,
     MediaPlay,
-    VerticalTabs
+    VerticalTabs,
+    Translate
 }
 
 public static class GraphicsExt
@@ -783,6 +784,276 @@ public static class IconPainter
                 g.DrawLine(pen, cx - 4f * u, cy, cx - 2.2f * u, cy);
                 g.DrawLine(pen, cx - 4f * u, cy + 2f * u, cx - 2.2f * u, cy + 2f * u);
                 break;
+
+            case VectorIcon.Translate:
+                // Left glyph: clean geometric 'A'
+                g.DrawLine(pen, cx - 5.2f * u, cy + 3.2f * u, cx - 3.1f * u, cy - 3.6f * u);
+                g.DrawLine(pen, cx - 3.1f * u, cy - 3.6f * u, cx - 1.0f * u, cy + 3.2f * u);
+                g.DrawLine(pen, cx - 4.5f * u, cy + 1.0f * u, cx - 1.7f * u, cy + 1.0f * u);
+                // Right glyph: Asian character / switch stroke + top bar
+                g.DrawLine(pen, cx + 1.0f * u, cy - 3.4f * u, cx + 5.2f * u, cy - 3.4f * u);
+                g.DrawLine(pen, cx + 3.1f * u, cy - 4.8f * u, cx + 3.1f * u, cy - 3.4f * u);
+                g.DrawLine(pen, cx + 4.4f * u, cy - 3.2f * u, cx + 1.2f * u, cy + 3.2f * u);
+                g.DrawLine(pen, cx + 1.6f * u, cy - 1.4f * u, cx + 4.8f * u, cy + 3.4f * u);
+                break;
+        }
+    }
+}
+
+/// <summary>
+/// Theme-aware, zero-focus-stealing hover tooltip shared across toolbar controls.
+/// Unlike WinForms ToolTip (whose ShowAlways defaults to false when out-of-process WebView2 holds focus),
+/// this popup always renders reliably when hovering toolbar buttons.
+/// </summary>
+public static class HoverTooltipManager
+{
+    private sealed class TooltipPopupForm : Form
+    {
+        [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
+        private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+
+        private const int CS_DROPSHADOW = 0x00020000;
+        private const int WS_EX_TRANSPARENT = 0x00000020;
+        private const int WS_EX_TOOLWINDOW = 0x00000080;
+        private const int WS_EX_NOACTIVATE = 0x08000000;
+
+        private string _text = string.Empty;
+        private ThemePalette _p = ThemeService.Dark;
+
+        protected override bool ShowWithoutActivation => true;
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                var cp = base.CreateParams;
+                cp.ClassStyle |= CS_DROPSHADOW;
+                cp.ExStyle |= WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT;
+                return cp;
+            }
+        }
+
+        public TooltipPopupForm()
+        {
+            FormBorderStyle = FormBorderStyle.None;
+            StartPosition = FormStartPosition.Manual;
+            ShowInTaskbar = false;
+            TopMost = true;
+            DoubleBuffered = true;
+            Font = new Font("Segoe UI", 8.5f, FontStyle.Regular);
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            try
+            {
+                int pref = 2; // DWMWCP_ROUND
+                _ = DwmSetWindowAttribute(Handle, 33, ref pref, sizeof(int));
+            }
+            catch { }
+        }
+
+        public void ShowAt(ThemePalette palette, string text, Rectangle anchorScreenRect)
+        {
+            _p = palette;
+            _text = text;
+            BackColor = _p.ElevatedBg;
+
+            var measured = TextRenderer.MeasureText(
+                _text,
+                Font,
+                new Size(340, 0),
+                TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
+
+            int padX = 10;
+            int padY = 6;
+            int w = Math.Max(36, measured.Width + padX * 2);
+            int h = Math.Max(26, measured.Height + padY * 2);
+
+            var wa = Screen.FromRectangle(anchorScreenRect).WorkingArea;
+            int x = anchorScreenRect.Left + (anchorScreenRect.Width - w) / 2;
+            x = Math.Clamp(x, wa.Left + 6, Math.Max(wa.Left + 6, wa.Right - w - 6));
+
+            int y = anchorScreenRect.Bottom + 6;
+            if (y + h > wa.Bottom - 6)
+                y = Math.Max(wa.Top + 6, anchorScreenRect.Top - h - 6);
+
+            _ = Handle;
+            Bounds = new Rectangle(x, y, w, h);
+            if (!Visible)
+                Visible = true; // Uses ShowWithoutActivation => SW_SHOWNA, updates Form.Visible cleanly
+            SetWindowPos(Handle, new IntPtr(-1), x, y, w, h, 0x0010 | 0x0040); // SWP_NOACTIVATE | SWP_SHOWWINDOW
+            Invalidate();
+        }
+
+        public void HidePopup()
+        {
+            if (Visible)
+                Hide();
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+
+            var rect = new RectangleF(0.5f, 0.5f, Width - 1f, Height - 1f);
+            using (var gp = GraphicsExt.CreateRoundedRect(rect, 7f))
+            {
+                using (var br = new SolidBrush(_p.ElevatedBg))
+                    g.FillPath(br, gp);
+                using (var pen = new Pen(_p.Border, 1f))
+                    g.DrawPath(pen, gp);
+            }
+
+            using (var accentBr = new SolidBrush(_p.Accent))
+                g.FillRectangle(accentBr, 2, 6, 2.5f, Height - 12);
+
+            var textRect = new Rectangle(10, 5, Math.Max(10, Width - 18), Math.Max(10, Height - 10));
+            TextRenderer.DrawText(g, _text, Font, textRect, _p.TextPrimary,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
+        }
+    }
+
+    private static TooltipPopupForm? _popup;
+    private static System.Windows.Forms.Timer? _delayTimer;
+    private static System.Windows.Forms.Timer? _watchTimer;
+    private static Control? _pendingTarget;
+    private static Control? _visibleTarget;
+    private static string _pendingText = string.Empty;
+    private static string _visibleText = string.Empty;
+    private static ThemePalette _palette = ThemeService.Dark;
+    private static long _lastHiddenTickMs;
+
+    public static bool IsShowing => _popup is { IsDisposed: false, Visible: true };
+    public static string ActiveText => IsShowing ? _visibleText : string.Empty;
+
+    public static void ApplyTheme(ThemePalette palette)
+    {
+        _palette = palette;
+        if (IsShowing && _visibleTarget is { IsDisposed: false, IsHandleCreated: true, Visible: true })
+            _popup!.ShowAt(_palette, _visibleText, _visibleTarget.RectangleToScreen(_visibleTarget.ClientRectangle));
+    }
+
+    public static void Schedule(Control target, string text)
+    {
+        if (string.IsNullOrWhiteSpace(text) || target.IsDisposed || !target.IsHandleCreated)
+            return;
+
+        EnsureTimers();
+        _pendingTarget = target;
+        _pendingText = text;
+        _delayTimer!.Stop();
+
+        long elapsedSinceHide = Environment.TickCount64 - _lastHiddenTickMs;
+        bool rapidSlide = IsShowing || (elapsedSinceHide >= 0 && elapsedSinceHide < 600);
+        _delayTimer.Interval = rapidSlide ? 45 : 220;
+        _delayTimer.Start();
+    }
+
+    public static void UpdateLiveTextIfTarget(Control target, string text)
+    {
+        if (_pendingTarget == target)
+            _pendingText = text;
+
+        if (_visibleTarget == target && IsShowing)
+        {
+            if (string.IsNullOrWhiteSpace(text))
+                Hide();
+            else
+            {
+                _visibleText = text;
+                _popup!.ShowAt(_palette, text, target.RectangleToScreen(target.ClientRectangle));
+            }
+        }
+    }
+
+    public static void HideIfTarget(Control target)
+    {
+        if (_pendingTarget == target)
+        {
+            _delayTimer?.Stop();
+            _pendingTarget = null;
+            _pendingText = string.Empty;
+        }
+        if (_visibleTarget == target)
+            Hide();
+    }
+
+    public static void ShowImmediateForTest(Control target, string text)
+    {
+        if (string.IsNullOrWhiteSpace(text) || target.IsDisposed || !target.IsHandleCreated)
+            return;
+
+        EnsureTimers();
+        _delayTimer?.Stop();
+        _pendingTarget = null;
+        _visibleTarget = target;
+        _visibleText = text;
+        _popup ??= new TooltipPopupForm();
+        _popup.ShowAt(_palette, text, target.RectangleToScreen(target.ClientRectangle));
+    }
+
+    public static void Hide()
+    {
+        _delayTimer?.Stop();
+        _watchTimer?.Stop();
+        if (_popup is { IsDisposed: false, Visible: true })
+        {
+            _popup.HidePopup();
+            _lastHiddenTickMs = Environment.TickCount64;
+        }
+        _visibleTarget = null;
+        _visibleText = string.Empty;
+    }
+
+    private static void EnsureTimers()
+    {
+        if (_delayTimer is null)
+        {
+            _delayTimer = new System.Windows.Forms.Timer { Interval = 220 };
+            _delayTimer.Tick += (_, _) =>
+            {
+                _delayTimer.Stop();
+                if (_pendingTarget is { IsDisposed: false, IsHandleCreated: true, Visible: true } t &&
+                    !string.IsNullOrWhiteSpace(_pendingText))
+                {
+                    var rect = t.RectangleToScreen(t.ClientRectangle);
+                    if (rect.Contains(Cursor.Position))
+                    {
+                        _visibleTarget = t;
+                        _visibleText = _pendingText;
+                        _popup ??= new TooltipPopupForm();
+                        _popup.ShowAt(_palette, _visibleText, rect);
+                        _watchTimer?.Start();
+                        return;
+                    }
+                }
+                _pendingTarget = null;
+            };
+        }
+
+        if (_watchTimer is null)
+        {
+            _watchTimer = new System.Windows.Forms.Timer { Interval = 120 };
+            _watchTimer.Tick += (_, _) =>
+            {
+                if (_visibleTarget is null || _visibleTarget.IsDisposed || !_visibleTarget.IsHandleCreated || !_visibleTarget.Visible)
+                {
+                    Hide();
+                    return;
+                }
+                if (Control.MouseButtons != MouseButtons.None ||
+                    !_visibleTarget.RectangleToScreen(_visibleTarget.ClientRectangle).Contains(Cursor.Position))
+                {
+                    Hide();
+                }
+            };
         }
     }
 }
@@ -798,7 +1069,9 @@ public sealed class IconButton : Control
     private Color _hoverBg = Color.FromArgb(40, 255, 255, 255);
     private Color _iconColor = Color.White;
     private Color _borderColor = Color.Transparent;
-    private readonly ToolTip _toolTip = new();
+    private string _tooltipText = string.Empty;
+
+    public string TooltipText => _tooltipText;
 
     public VectorIcon IconType
     {
@@ -862,7 +1135,11 @@ public sealed class IconButton : Control
         Size = new Size(32, 32);
     }
 
-    public void SetTooltip(string tip) => _toolTip.SetToolTip(this, tip);
+    public void SetTooltip(string tip)
+    {
+        _tooltipText = tip ?? string.Empty;
+        HoverTooltipManager.UpdateLiveTextIfTarget(this, _tooltipText);
+    }
 
     public void UpdateAutoWidth(int maxWidth = 180)
     {
@@ -878,10 +1155,46 @@ public sealed class IconButton : Control
         Width = Math.Max((int)(32 * sc), target);
     }
 
-    protected override void OnMouseEnter(EventArgs e) { _hovered = true; Invalidate(); base.OnMouseEnter(e); }
-    protected override void OnMouseLeave(EventArgs e) { _hovered = false; _pressed = false; Invalidate(); base.OnMouseLeave(e); }
-    protected override void OnMouseDown(MouseEventArgs e) { if (e.Button == MouseButtons.Left) { _pressed = true; Invalidate(); } base.OnMouseDown(e); }
+    protected override void OnMouseEnter(EventArgs e)
+    {
+        _hovered = true;
+        Invalidate();
+        if (!string.IsNullOrWhiteSpace(_tooltipText))
+            HoverTooltipManager.Schedule(this, _tooltipText);
+        base.OnMouseEnter(e);
+    }
+
+    protected override void OnMouseLeave(EventArgs e)
+    {
+        _hovered = false;
+        _pressed = false;
+        Invalidate();
+        HoverTooltipManager.HideIfTarget(this);
+        base.OnMouseLeave(e);
+    }
+
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        HoverTooltipManager.HideIfTarget(this);
+        if (e.Button == MouseButtons.Left) { _pressed = true; Invalidate(); }
+        base.OnMouseDown(e);
+    }
+
     protected override void OnMouseUp(MouseEventArgs e) { _pressed = false; Invalidate(); base.OnMouseUp(e); }
+
+    protected override void OnVisibleChanged(EventArgs e)
+    {
+        if (!Visible)
+            HoverTooltipManager.HideIfTarget(this);
+        base.OnVisibleChanged(e);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+            HoverTooltipManager.HideIfTarget(this);
+        base.Dispose(disposing);
+    }
 
     protected override void OnPaint(PaintEventArgs e)
     {
@@ -1282,6 +1595,17 @@ public sealed class ModernTabBar : Control
         Dock = DockStyle.Top;
         Height = 40;
         Font = new Font("Segoe UI", 8.75f, FontStyle.Regular);
+        _tip.ShowAlways = true;
+        _tip.InitialDelay = 250;
+        _tip.ReshowDelay = 80;
+        _tip.AutoPopDelay = 7000;
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+            _tip.Dispose();
+        base.Dispose(disposing);
     }
 
     public void ApplyTheme(ThemePalette p)

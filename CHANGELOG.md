@@ -2,6 +2,20 @@
 
 ---
 
+## v5.0.3 — Chrome Tarzı Yerinde Çeviri, Yenilenen Sağ Tık Menüsü, Tema Uyumlu Araç İpuçları & Mağaza İçi Tek Tık Kurulum
+- 🌐 **Chrome Tarzı Yerinde Sayfa & Seçim Çevirisi (`Services/TranslationService.cs`, `UI/MainForm.cs`):**
+  - Adres çubuğunun sağındaki yeni **`A文` Çevir** simgesinden (`Sol tık`: Türkçe, `Sağ tık`: dil listesi) veya sayfa sağ tık menüsünden (`Türkçe Diline Çevir` / `Başka Dile Çevir` — 9 dil) sayfayı tasarımını bozmadan yerinde çevirme; üst çubuktan tek tıkla **`Orijinali Göster`** veya **`Dil Değiştir`**.
+  - Herhangi bir metni seçip sağ tıklayarak **`Seçili Metni Türkçe'ye Çevir`** seçildiğinde sağ altta kopyalanabilir anlık çeviri kartı açılır.
+- 🖱️ **Tam Donanımlı Chrome Tarzı Sağ Tık Menüsü (`UI/BrowserTab.cs`):**
+  - Edge WebView2'nin boş **`"Diğer araçlar"`** alt menüsü ve ölü/çift öğeleri `ShouldKeepNativeContextMenuItem` ile tamamen temizlendi (metin kutularında `Geri Al`, `Kes`, `Kopyala`, `Yapıştır`, `Tümünü Seç` korunur).
+  - Eksiksiz öğeler eklendi: **Resmi Panoya Kopyala**, **Resmi Farklı Kaydet…**, **Video Resim İçinde Resim (PiP)**, **Bağlantıyı Yeni/Gizli Pencerede Aç**, **Bağlantıyı Yer İmine Ekle**, **Düz Metin Olarak Yapıştır**, **Sayfa Bağlantısını Kopyala**, **Yazdır / PDF / Kaydet / Ekran Görüntüsü / Okuyucu Modu**, **Geri / İleri / Yenile**.
+- 💬 **Odak Çalmayan Tema Uyumlu Araç Çubuğu İpuçları (`HoverTooltipManager` — `UI/ModernControls.cs`):**
+  - Odak WebView2 sayfasındayken standart WinForms `ToolTip`'in (`ShowAlways = false`) gizlenmesine yol açan sorun çözüldü; tüm adres çubuğu ve araç çubuğu simgelerinde `WS_EX_NOACTIVATE` + `220 ms` / `45 ms` hızlı geçişli tema uyumlu açıklama balonları ve sekme/yer imi çubuklarında `ShowAlways = true` etkinleştirildi.
+- 🧩 **Chrome Web Store & Edge Add-ons Sayfa Butonu Köprüsü:**
+  - Mağaza detay sayfalarındaki **`Chrome'a Ekle`** / **`Add to Chrome`** / **`Al`** butonlarına tıklandığında WebView2'nin verdiği `Download interrupted` hatası engellenip doğrudan ED Browser'ın eklenti yükleyicisi çalıştırılır ve araç çubuğu sabitli eklenti simgesi anında yenilenir.
+
+---
+
 ## v5.0.2 — Tam Özellikli Yer İmleri Yöneticisi, Sürüklenebilir Klasör Menüsü, Otomatik Tarayıcı İçe Aktarımı & Açılış Çubuğu Düzeltmesi
 - 🔖 **Tam Özellikli Yer İmleri Yöneticisi (`UI/BookmarkManagerDialog.cs` — `Ctrl+Shift+O`):**
   - Sol tarafta sürükle-bırak destekli klasör ağacı, sağ tarafta koyu/aydınlık temaya tam uyumlu **`ListView` içi sürükle-bırak** (sıralama ve klasöre bırakma), anlık başlık/URL araması, **`+ Yer İmi`**, **`+ Klasör`**, **`Düzenle`**, **`Yukarı` / `Aşağı`**, **`Sil`** ve tek tıkla **`İçe Aktar ▾`** / **`Dışa Aktar (HTML)`**.

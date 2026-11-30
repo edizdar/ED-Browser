@@ -53,6 +53,17 @@ public sealed class BookmarkBarControl : Control
         Dock = DockStyle.Top;
         Height = 34;
         Font = new Font("Segoe UI", 8.5f, FontStyle.Regular);
+        _tip.ShowAlways = true;
+        _tip.InitialDelay = 250;
+        _tip.ReshowDelay = 80;
+        _tip.AutoPopDelay = 7000;
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+            _tip.Dispose();
+        base.Dispose(disposing);
     }
 
     public void ApplyTheme(ThemePalette p)

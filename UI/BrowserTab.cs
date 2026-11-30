@@ -22,6 +22,8 @@ public sealed class BrowserTab : IDisposable
     public string GroupName { get; set; } = string.Empty;
     public Color GroupColor { get; set; } = Color.Empty;
     public bool IsReaderMode { get; private set; }
+    public bool IsTranslated { get; private set; }
+    public string TranslatedLangCode { get; private set; } = string.Empty;
     public string FaviconUri { get; private set; } = string.Empty;
     public bool IsMuted => WebView?.CoreWebView2?.IsMuted ?? false;
     public bool IsPlayingAudio => WebView?.CoreWebView2?.IsDocumentPlayingAudio ?? false;
@@ -49,6 +51,18 @@ public sealed class BrowserTab : IDisposable
     public event Action<BrowserTab, DownloadRecord>? DownloadUpdated;
     public event Action<BrowserTab, DownloadRecord>? DownloadCompleted;
     public event Action<BrowserTab, string>? PasswordOfferRequested;
+    public event Action<string>? StoreInstallRequested;
+    public event Action<string>? OpenInNewWindowRequested;
+    public event Action<string>? OpenInIncognitoRequested;
+    public event Action<string, string>? BookmarkUrlRequested;
+    public event Action? SavePageRequested;
+    public event Action? PrintRequested;
+    public event Action? PrintToPdfRequested;
+    public event Action? ScreenshotRequested;
+    public event Action? ReaderModeRequested;
+    public event Action<string>? TranslatePageRequested;
+    public event Action? RestoreOriginalLanguageRequested;
+    public event Action<string, string>? TranslateSelectionRequested;
     public event Action<Keys>? AcceleratorForwarded;
     public event Action? FindRequested;
     public event Action? BookmarkRequested;
@@ -199,6 +213,50 @@ public sealed class BrowserTab : IDisposable
                         } catch(_) {}
                     }, true);
                 ");
+
+                await core.AddScriptToExecuteOnDocumentCreatedAsync("""
+                    (function() {
+                        try {
+                            var h = location.hostname.toLowerCase();
+                            var isStoreHost = (h === 'chromewebstore.google.com' || h === 'chrome.google.com' || h === 'microsoftedge.microsoft.com');
+                            if (!isStoreHost) return;
+
+                            var installSet = {
+                                "chrome'a ekle": true,
+                                "add to chrome": true,
+                                "edge'e ekle": true,
+                                "add to edge": true,
+                                "al": true,
+                                "get": true,
+                                "yükle": true,
+                                "install": true
+                            };
+
+                            document.addEventListener('click', function(e) {
+                                try {
+                                    if (!location.pathname.includes('/detail/')) return;
+                                    var t = e.target;
+                                    if (!t || !t.closest) return;
+                                    var btn = t.closest('button, [role="button"]');
+                                    if (!btn) return;
+                                    var raw = (btn.innerText || btn.textContent || '').replace(/\s+/g, ' ').replace(/\u2019/g, "'").trim();
+                                    if (!raw || raw.length > 24) return;
+                                    var lowEn = raw.toLowerCase();
+                                    var lowTr = raw.toLocaleLowerCase('tr-TR');
+                                    if (lowTr.includes('kaldır') || lowEn.includes('remove') || lowEn.includes('uninstall')) return;
+                                    if ((installSet[lowEn] || installSet[lowTr]) && window.chrome && window.chrome.webview) {
+                                        e.preventDefault();
+                                        e.stopImmediatePropagation();
+                                        window.chrome.webview.postMessage(JSON.stringify({
+                                            type: 'ed-store-install',
+                                            url: location.href
+                                        }));
+                                    }
+                                } catch(_) {}
+                            }, true);
+                        } catch(_) {}
+                    })();
+                """);
             }
 
             if (_ctx.Settings.FingerprintProtection)
@@ -317,6 +375,11 @@ public sealed class BrowserTab : IDisposable
         IsLoading = true;
         IsSleeping = false;
         IsReaderMode = false;
+        if (e.IsUserInitiated || e.NavigationId != 0)
+        {
+            IsTranslated = false;
+            TranslatedLangCode = string.Empty;
+        }
         BlockedOnTab = 0;
         Url = e.Uri;
         StateChanged?.Invoke(this);
@@ -461,77 +524,288 @@ public sealed class BrowserTab : IDisposable
         };
     }
 
+    private static readonly HashSet<string> EditableNativeItemNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "undo", "redo", "cut", "copy", "paste", "pasteAndMatchStyle", "delete", "selectAll", "emoji", "spelling", "writingTools"
+    };
+
+    private static readonly HashSet<string> BlockedNativeItemNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "moreTools", "other", "share", "webCapture", "createQrCode", "inspectElement", "viewSource",
+        "saveAs", "print", "back", "forward", "reload", "translate", "readAloud", "collections",
+        "sidebarSearch", "miniMenu", "magnifyImage", "visualSearch", "copyLinkToHighlight",
+        "addToCollections", "sendToDevice"
+    };
+
+    /// <summary>
+    /// Filters out empty Edge submenus (e.g. empty "Diğer araçlar") and duplicate Edge-only entries
+    /// while preserving essential native clipboard/edit commands.
+    /// </summary>
+    public static bool ShouldKeepNativeContextMenuItem(
+        string? name,
+        CoreWebView2ContextMenuItemKind kind,
+        int childCount,
+        bool isEditable,
+        bool hasSelection)
+    {
+        if (kind == CoreWebView2ContextMenuItemKind.Separator)
+            return true;
+        if (kind == CoreWebView2ContextMenuItemKind.Submenu && childCount == 0)
+            return false;
+
+        var n = (name ?? string.Empty).Trim();
+        if (BlockedNativeItemNames.Contains(n))
+            return false;
+
+        if (isEditable)
+            return EditableNativeItemNames.Contains(n) || string.Equals(n, "spellcheck", StringComparison.OrdinalIgnoreCase);
+
+        if (hasSelection && string.Equals(n, "copy", StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        return false;
+    }
+
+    private static bool LooksLikeNavigableUrl(string raw)
+    {
+        var s = (raw ?? string.Empty).Trim();
+        if (s.Length < 4 || s.Contains(' ') || s.Contains('\n')) return false;
+        return s.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+               s.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
+               (s.Contains('.') && !s.StartsWith('.') && !s.EndsWith('.'));
+    }
+
     private void OnContextMenuRequested(object? sender, CoreWebView2ContextMenuRequestedEventArgs e)
     {
         if (WebView?.CoreWebView2 is null) return;
         var env = WebView.CoreWebView2.Environment;
         var target = e.ContextMenuTarget;
 
+        // 1. Prune Edge bloat & empty submenus ("Diğer araçlar"), preserving edit/copy essentials
+        for (int i = e.MenuItems.Count - 1; i >= 0; i--)
+        {
+            var mi = e.MenuItems[i];
+            int childCount = mi.Kind == CoreWebView2ContextMenuItemKind.Submenu ? mi.Children.Count : 0;
+            if (!ShouldKeepNativeContextMenuItem(mi.Name, mi.Kind, childCount, target.IsEditable, target.HasSelection))
+                e.MenuItems.RemoveAt(i);
+        }
+
+        // Remove consecutive or boundary separators after pruning
+        for (int i = e.MenuItems.Count - 1; i >= 0; i--)
+        {
+            if (e.MenuItems[i].Kind != CoreWebView2ContextMenuItemKind.Separator) continue;
+            bool atStart = i == 0;
+            bool atEnd = i == e.MenuItems.Count - 1;
+            bool nextIsSep = i + 1 < e.MenuItems.Count && e.MenuItems[i + 1].Kind == CoreWebView2ContextMenuItemKind.Separator;
+            if (atStart || atEnd || nextIsSep)
+                e.MenuItems.RemoveAt(i);
+        }
+
+        CoreWebView2ContextMenuItem MakeCmd(string label, Action onClick, bool enabled = true)
+        {
+            var item = env.CreateContextMenuItem(label, null, CoreWebView2ContextMenuItemKind.Command);
+            item.IsEnabled = enabled;
+            item.CustomItemSelected += (_, _) => onClick();
+            return item;
+        }
+
+        void AddSep(ref int idx)
+        {
+            if (idx > 0 && idx <= e.MenuItems.Count && e.MenuItems[idx - 1].Kind != CoreWebView2ContextMenuItemKind.Separator)
+                e.MenuItems.Insert(idx++, env.CreateContextMenuItem("", null, CoreWebView2ContextMenuItemKind.Separator));
+        }
+
         int insertAt = 0;
 
+        // 2. Link actions
         if (target.HasLinkUri && !string.IsNullOrEmpty(target.LinkUri))
         {
             var link = target.LinkUri;
-            var openNew = env.CreateContextMenuItem("🔗 Bağlantıyı Yeni Sekmede Aç", null, CoreWebView2ContextMenuItemKind.Command);
-            openNew.CustomItemSelected += (_, _) => OpenNewTabRequested?.Invoke(this, link);
-            e.MenuItems.Insert(insertAt++, openNew);
-
-            var copyLink = env.CreateContextMenuItem("📋 Bağlantı Adresini Kopyala", null, CoreWebView2ContextMenuItemKind.Command);
-            copyLink.CustomItemSelected += (_, _) => Clipboard.SetText(link);
-            e.MenuItems.Insert(insertAt++, copyLink);
-
-            e.MenuItems.Insert(insertAt++, env.CreateContextMenuItem("", null, CoreWebView2ContextMenuItemKind.Separator));
+            e.MenuItems.Insert(insertAt++, MakeCmd("Bağlantıyı Yeni Sekmede Aç", () => OpenNewTabRequested?.Invoke(this, link)));
+            e.MenuItems.Insert(insertAt++, MakeCmd("Bağlantıyı Yeni Pencerede Aç", () => OpenInNewWindowRequested?.Invoke(link)));
+            e.MenuItems.Insert(insertAt++, MakeCmd("Bağlantıyı Gizli Pencerede Aç", () => OpenInIncognitoRequested?.Invoke(link)));
+            e.MenuItems.Insert(insertAt++, MakeCmd("Bağlantı Adresini Kopyala", () => { try { Clipboard.SetText(link); } catch { } }));
+            e.MenuItems.Insert(insertAt++, MakeCmd("Bağlantıyı Yer İmine Ekle", () => BookmarkUrlRequested?.Invoke(link, link)));
+            AddSep(ref insertAt);
         }
 
+        // 3. Image actions
         if (target.Kind == CoreWebView2ContextMenuTargetKind.Image && !string.IsNullOrEmpty(target.SourceUri))
         {
             var imgUrl = target.SourceUri;
-            var openImg = env.CreateContextMenuItem("🖼️ Resmi Yeni Sekmede Aç", null, CoreWebView2ContextMenuItemKind.Command);
-            openImg.CustomItemSelected += (_, _) => OpenNewTabRequested?.Invoke(this, imgUrl);
-            e.MenuItems.Insert(insertAt++, openImg);
-
-            var saveImg = env.CreateContextMenuItem("💾 Resmi İndir", null, CoreWebView2ContextMenuItemKind.Command);
-            saveImg.CustomItemSelected += (_, _) => _ = DownloadDirectFileAsync(imgUrl);
-            e.MenuItems.Insert(insertAt++, saveImg);
-
-            var copyImg = env.CreateContextMenuItem("📋 Resim Adresini Kopyala", null, CoreWebView2ContextMenuItemKind.Command);
-            copyImg.CustomItemSelected += (_, _) => Clipboard.SetText(imgUrl);
-            e.MenuItems.Insert(insertAt++, copyImg);
-
-            e.MenuItems.Insert(insertAt++, env.CreateContextMenuItem("", null, CoreWebView2ContextMenuItemKind.Separator));
+            e.MenuItems.Insert(insertAt++, MakeCmd("Resmi Yeni Sekmede Aç", () => OpenNewTabRequested?.Invoke(this, imgUrl)));
+            e.MenuItems.Insert(insertAt++, MakeCmd("Resmi Farklı Kaydet…", () => _ = SaveImageAsAsync(imgUrl)));
+            e.MenuItems.Insert(insertAt++, MakeCmd("Resmi Panoya Kopyala", () => _ = CopyImageToClipboardAsync(imgUrl)));
+            e.MenuItems.Insert(insertAt++, MakeCmd("Resim Adresini Kopyala", () => { try { Clipboard.SetText(imgUrl); } catch { } }));
+            AddSep(ref insertAt);
         }
 
+        // 4. Video / Media actions
+        if (target.Kind == CoreWebView2ContextMenuTargetKind.Video && !string.IsNullOrEmpty(target.SourceUri))
+        {
+            var mediaUrl = target.SourceUri;
+            e.MenuItems.Insert(insertAt++, MakeCmd("Resim İçinde Resim (PiP)", () => _ = TogglePictureInPictureAsync()));
+            e.MenuItems.Insert(insertAt++, MakeCmd("Medya Adresini Kopyala", () => { try { Clipboard.SetText(mediaUrl); } catch { } }));
+            AddSep(ref insertAt);
+        }
+
+        // 5. Text Selection actions
         if (target.HasSelection && !string.IsNullOrWhiteSpace(target.SelectionText))
         {
             var sel = target.SelectionText.Trim();
-            var label = sel.Length > 22 ? sel[..22] + "…" : sel;
-            var searchItem = env.CreateContextMenuItem($"🔍 \"{label}\" ara", null, CoreWebView2ContextMenuItemKind.Command);
-            searchItem.CustomItemSelected += (_, _) =>
+            var label = sel.Length > 24 ? sel[..24] + "…" : sel;
+            e.MenuItems.Insert(insertAt++, MakeCmd($"Seçili Metni Türkçe'ye Çevir", () => TranslateSelectionRequested?.Invoke(sel, "tr")));
+            e.MenuItems.Insert(insertAt++, MakeCmd($"\"{label}\" için web'de ara", () =>
             {
                 var q = _ctx.NormalizeUrlOrSearch(sel);
                 OpenNewTabRequested?.Invoke(this, q);
-            };
-            e.MenuItems.Insert(insertAt++, searchItem);
+            }));
+            if (LooksLikeNavigableUrl(sel))
+            {
+                e.MenuItems.Insert(insertAt++, MakeCmd($"\"{label}\" adresine git", () => OpenNewTabRequested?.Invoke(this, _ctx.NormalizeUrlOrSearch(sel))));
+            }
+            AddSep(ref insertAt);
         }
 
-        var findItem = env.CreateContextMenuItem("🔍 Sayfada Ara (Ctrl+F)", null, CoreWebView2ContextMenuItemKind.Command);
-        findItem.CustomItemSelected += (_, _) => FindRequested?.Invoke();
-        e.MenuItems.Add(findItem);
+        // 6. Editable field extra action ("Düz Metin Olarak Yapıştır")
+        if (target.IsEditable)
+        {
+            e.MenuItems.Add(MakeCmd("Düz Metin Olarak Yapıştır", () =>
+            {
+                try
+                {
+                    if (Clipboard.ContainsText())
+                        _ = PastePlainTextAsync(Clipboard.GetText());
+                }
+                catch { }
+            }));
+        }
 
-        var bmItem = env.CreateContextMenuItem("🔖 Yer İmine Ekle (Ctrl+D)", null, CoreWebView2ContextMenuItemKind.Command);
-        bmItem.CustomItemSelected += (_, _) => BookmarkRequested?.Invoke();
-        e.MenuItems.Add(bmItem);
+        if (e.MenuItems.Count > 0 && e.MenuItems[^1].Kind != CoreWebView2ContextMenuItemKind.Separator)
+            e.MenuItems.Add(env.CreateContextMenuItem("", null, CoreWebView2ContextMenuItemKind.Separator));
+
+        // 7. Navigation (Geri / İleri / Yenile)
+        e.MenuItems.Add(MakeCmd("Geri", GoBack, CanGoBack));
+        e.MenuItems.Add(MakeCmd("İleri", GoForward, CanGoForward));
+        e.MenuItems.Add(MakeCmd("Yenile (F5)", ReloadOrStop));
 
         e.MenuItems.Add(env.CreateContextMenuItem("", null, CoreWebView2ContextMenuItemKind.Separator));
 
-        var viewSrcItem = env.CreateContextMenuItem("📄 Sayfa Kaynağını Görüntüle (Ctrl+U)", null, CoreWebView2ContextMenuItemKind.Command);
-        viewSrcItem.CustomItemSelected += (_, _) => ViewSourceRequested?.Invoke();
-        e.MenuItems.Add(viewSrcItem);
+        // 8. Translation (Chrome-style in-place translation + language picker submenu)
+        if (IsTranslated)
+            e.MenuItems.Add(MakeCmd("Orijinal Dile Dön", () => RestoreOriginalLanguageRequested?.Invoke()));
+        else
+            e.MenuItems.Add(MakeCmd("Türkçe Diline Çevir", () => TranslatePageRequested?.Invoke("tr")));
 
+        var langSub = env.CreateContextMenuItem("Başka Dile Çevir", null, CoreWebView2ContextMenuItemKind.Submenu);
+        foreach (var (code, langName) in TranslationService.SupportedLanguages)
+        {
+            var targetCode = code;
+            langSub.Children.Add(MakeCmd(langName, () => TranslatePageRequested?.Invoke(targetCode)));
+        }
+        e.MenuItems.Add(langSub);
+
+        e.MenuItems.Add(env.CreateContextMenuItem("", null, CoreWebView2ContextMenuItemKind.Separator));
+
+        // 9. Page Actions & Developer Tools
+        e.MenuItems.Add(MakeCmd("Sayfayı Farklı Kaydet… (Ctrl+S)", () => SavePageRequested?.Invoke()));
+        e.MenuItems.Add(MakeCmd("Yazdır… (Ctrl+P)", () => PrintRequested?.Invoke()));
+        e.MenuItems.Add(MakeCmd("PDF Olarak Kaydet", () => PrintToPdfRequested?.Invoke()));
+        e.MenuItems.Add(MakeCmd("Ekran Görüntüsü Al (Ctrl+Shift+S)", () => ScreenshotRequested?.Invoke()));
+        e.MenuItems.Add(MakeCmd(IsReaderMode ? "Okuyucu Modundan Çık" : "Okuyucu Modu (Ctrl+Alt+R)", () => ReaderModeRequested?.Invoke()));
+        e.MenuItems.Add(MakeCmd("Sayfa Bağlantısını Kopyala", () =>
+        {
+            if (!string.IsNullOrWhiteSpace(Url))
+            {
+                try { Clipboard.SetText(Url); } catch { }
+            }
+        }));
+        e.MenuItems.Add(MakeCmd("Sayfada Ara (Ctrl+F)", () => FindRequested?.Invoke()));
+        e.MenuItems.Add(MakeCmd("Bu Sayfayı Yer İmine Ekle (Ctrl+D)", () => BookmarkRequested?.Invoke()));
+
+        e.MenuItems.Add(env.CreateContextMenuItem("", null, CoreWebView2ContextMenuItemKind.Separator));
+
+        e.MenuItems.Add(MakeCmd("Sayfa Kaynağını Görüntüle (Ctrl+U)", () => ViewSourceRequested?.Invoke()));
         var loc = e.Location;
-        var inspectItem = env.CreateContextMenuItem("🛠️ İncele (Geliştirici Araçları)", null, CoreWebView2ContextMenuItemKind.Command);
-        inspectItem.CustomItemSelected += (_, _) => InspectRequested?.Invoke(loc.X, loc.Y);
-        e.MenuItems.Add(inspectItem);
+        e.MenuItems.Add(MakeCmd("İncele (F12)", () => InspectRequested?.Invoke(loc.X, loc.Y)));
+    }
+
+    private async Task PastePlainTextAsync(string text)
+    {
+        if (WebView?.CoreWebView2 is null || string.IsNullOrEmpty(text)) return;
+        var json = JsonSerializer.Serialize(text);
+        await WebView.CoreWebView2.ExecuteScriptAsync($@"
+            (function(){{
+                var txt = {json};
+                var el = document.activeElement;
+                if (!el) return;
+                if (typeof el.selectionStart === 'number' && typeof el.value === 'string') {{
+                    var s = el.selectionStart, end = el.selectionEnd;
+                    el.value = el.value.slice(0, s) + txt + el.value.slice(end);
+                    el.selectionStart = el.selectionEnd = s + txt.length;
+                    el.dispatchEvent(new Event('input', {{bubbles:true}}));
+                }} else {{
+                    document.execCommand('insertText', false, txt);
+                }}
+            }})();");
+    }
+
+    private async Task SaveImageAsAsync(string url)
+    {
+        try
+        {
+            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
+            var bytes = await http.GetByteArrayAsync(url);
+            var uri = new Uri(url);
+            var fname = Path.GetFileName(uri.LocalPath);
+            if (string.IsNullOrWhiteSpace(fname) || !fname.Contains('.'))
+                fname = $"resim_{DateTime.Now:yyyyMMdd_HHmmss}.png";
+
+            using var sfd = new SaveFileDialog
+            {
+                Title = "Resmi Farklı Kaydet",
+                FileName = fname,
+                InitialDirectory = _ctx.Storage.DownloadsDirectory,
+                Filter = "Görseller|*.png;*.jpg;*.jpeg;*.webp;*.gif;*.bmp|Tüm Dosyalar|*.*"
+            };
+            if (sfd.ShowDialog(_hostContainer.FindForm()) != DialogResult.OK)
+                return;
+
+            await File.WriteAllBytesAsync(sfd.FileName, bytes);
+            var rec = new DownloadRecord
+            {
+                FileName = Path.GetFileName(sfd.FileName),
+                FullPath = sfd.FileName,
+                Url = url,
+                TotalBytes = bytes.Length,
+                ReceivedBytes = bytes.Length,
+                State = "Completed"
+            };
+            if (!_incognito)
+            {
+                _ctx.Downloads.Insert(0, rec);
+                _ctx.Storage.SaveDownloads(_ctx.Downloads);
+            }
+            DownloadCompleted?.Invoke(this, rec);
+        }
+        catch { }
+    }
+
+    private async Task CopyImageToClipboardAsync(string url)
+    {
+        try
+        {
+            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
+            var bytes = await http.GetByteArrayAsync(url);
+            using var ms = new MemoryStream(bytes);
+            using var img = Image.FromStream(ms);
+            using var bmp = new Bitmap(img);
+            Clipboard.SetImage(bmp);
+        }
+        catch
+        {
+            try { Clipboard.SetText(url); } catch { }
+        }
     }
 
     private async Task DownloadDirectFileAsync(string url)
@@ -586,6 +860,14 @@ public sealed class BrowserTab : IDisposable
             }
 
             if (_incognito) return;
+
+            if (msgType == "ed-store-install")
+            {
+                var storeUrl = doc.RootElement.TryGetProperty("url", out var uProp) ? (uProp.GetString() ?? "") : "";
+                if (!string.IsNullOrWhiteSpace(storeUrl))
+                    StoreInstallRequested?.Invoke(storeUrl);
+                return;
+            }
 
             if (msgType == "ed-pw-submit")
             {
@@ -900,6 +1182,168 @@ public sealed class BrowserTab : IDisposable
         using var ms = new MemoryStream();
         await WebView.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, ms);
         return ms.ToArray();
+    }
+
+    public async Task<(bool Ok, string Error)> TranslatePageInPlaceAsync(string targetLang = "tr")
+    {
+        if (WebView?.CoreWebView2 is null)
+            return (false, "Aktif sayfa yok.");
+
+        try
+        {
+            // Collect all visible text nodes once and cache originals in window.__edTransNodes
+            const string collectScript = """
+                (function() {
+                    if (!window.__edTransNodes) {
+                        var skip = { SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, CODE: 1, PRE: 1, TEXTAREA: 1, INPUT: 1, SVG: 1, SELECT: 1 };
+                        var walker = document.createTreeWalker(document.body || document.documentElement, NodeFilter.SHOW_TEXT, {
+                            acceptNode: function(node) {
+                                var p = node.parentElement;
+                                if (!p || skip[p.tagName]) return NodeFilter.FILTER_REJECT;
+                                if (p.closest && p.closest('#ed-selection-trans-box')) return NodeFilter.FILTER_REJECT;
+                                var t = node.nodeValue;
+                                if (!t || !t.trim() || t.trim().length < 2) return NodeFilter.FILTER_REJECT;
+                                if (/^[\d\s\p{P}\p{S}]+$/u.test(t.trim())) return NodeFilter.FILTER_REJECT;
+                                return NodeFilter.FILTER_ACCEPT;
+                            }
+                        });
+                        var list = [];
+                        var n;
+                        while ((n = walker.nextNode()) && list.length < 700) {
+                            var orig = n.nodeValue;
+                            var leadMatch = orig.match(/^\s*/);
+                            var trailMatch = orig.match(/\s*$/);
+                            list.push({
+                                node: n,
+                                orig: orig,
+                                lead: leadMatch ? leadMatch[0] : '',
+                                trail: trailMatch ? trailMatch[0] : '',
+                                core: orig.trim()
+                            });
+                        }
+                        window.__edTransNodes = list;
+                        window.__edTransOrigTitle = document.title;
+                    }
+                    var uniq = [];
+                    var seen = Object.create(null);
+                    for (var i = 0; i < window.__edTransNodes.length; i++) {
+                        var c = window.__edTransNodes[i].core;
+                        if (!seen[c]) { seen[c] = true; uniq.push(c); }
+                    }
+                    if (window.__edTransOrigTitle && !seen[window.__edTransOrigTitle]) {
+                        uniq.push(window.__edTransOrigTitle);
+                    }
+                    return uniq;
+                })();
+            """;
+
+            var rawJson = await WebView.CoreWebView2.ExecuteScriptAsync(collectScript);
+            var uniqueTexts = JsonSerializer.Deserialize<List<string>>(rawJson) ?? new List<string>();
+            if (uniqueTexts.Count == 0)
+                return (false, "Çevrilecek görünür metin bulunamadı.");
+
+            var translations = await TranslationService.TranslateBatchAsync(uniqueTexts, targetLang);
+            if (translations.Count == 0)
+                return (false, "Çeviri servisinden yanıt alınamadı. İnternet veya VPN bağlantınızı kontrol edin.");
+
+            var dictJson = JsonSerializer.Serialize(translations);
+            var applyScript = $@"
+                (function() {{
+                    var dict = {dictJson};
+                    var list = window.__edTransNodes || [];
+                    for (var i = 0; i < list.length; i++) {{
+                        var e = list[i];
+                        var tr = dict[e.core];
+                        if (tr && e.node && e.node.nodeValue !== undefined) {{
+                            e.node.nodeValue = e.lead + tr + e.trail;
+                        }}
+                    }}
+                    if (window.__edTransOrigTitle && dict[window.__edTransOrigTitle]) {{
+                        document.title = dict[window.__edTransOrigTitle];
+                    }}
+                }})();";
+            await WebView.CoreWebView2.ExecuteScriptAsync(applyScript);
+
+            IsTranslated = true;
+            TranslatedLangCode = targetLang;
+            StateChanged?.Invoke(this);
+            return (true, string.Empty);
+        }
+        catch (Exception ex)
+        {
+            return (false, ex.Message);
+        }
+    }
+
+    public async Task RestoreOriginalPageLanguageAsync()
+    {
+        if (WebView?.CoreWebView2 is null) return;
+        try
+        {
+            const string restoreScript = """
+                (function() {
+                    var list = window.__edTransNodes || [];
+                    for (var i = 0; i < list.length; i++) {
+                        var e = list[i];
+                        if (e.node && e.node.nodeValue !== undefined) {
+                            e.node.nodeValue = e.orig;
+                        }
+                    }
+                    if (typeof window.__edTransOrigTitle === 'string') {
+                        document.title = window.__edTransOrigTitle;
+                    }
+                })();
+            """;
+            await WebView.CoreWebView2.ExecuteScriptAsync(restoreScript);
+        }
+        catch { }
+        IsTranslated = false;
+        TranslatedLangCode = string.Empty;
+        StateChanged?.Invoke(this);
+    }
+
+    public async Task ShowSelectionTranslationPopupAsync(string selectedText, string targetLang = "tr")
+    {
+        if (WebView?.CoreWebView2 is null || string.IsNullOrWhiteSpace(selectedText)) return;
+        var res = await TranslationService.TranslateTextAsync(selectedText, targetLang, "auto");
+        var display = res.Ok ? res.Translated : $"Çeviri hatası: {res.Error}";
+        var srcLabel = res.Ok ? $"{TranslationService.GetLanguageDisplayName(res.DetectedSourceLang)} → {TranslationService.GetLanguageDisplayName(targetLang)}" : "ED Çeviri";
+
+        var titleJson = JsonSerializer.Serialize(srcLabel);
+        var bodyJson = JsonSerializer.Serialize(display);
+        var script = $@"
+            (function() {{
+                var old = document.getElementById('ed-selection-trans-box');
+                if (old) old.remove();
+                var box = document.createElement('div');
+                box.id = 'ed-selection-trans-box';
+                box.style.cssText = 'position:fixed;right:20px;bottom:20px;z-index:2147483647;max-width:420px;min-width:260px;background:#111120;color:#e2e8f0;border:1px solid #38bdf8;border-radius:12px;box-shadow:0 12px 32px rgba(0,0,0,0.45);font-family:Segoe UI,system-ui,sans-serif;padding:12px 14px;';
+                var hdr = document.createElement('div');
+                hdr.style.cssText = 'display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;font-size:12px;font-weight:700;color:#38bdf8;';
+                var ttl = document.createElement('span');
+                ttl.textContent = {titleJson};
+                var close = document.createElement('button');
+                close.textContent = '✕';
+                close.style.cssText = 'background:transparent;border:none;color:#94a3b8;font-size:14px;cursor:pointer;padding:0 4px;';
+                close.onclick = function() {{ box.remove(); }};
+                hdr.appendChild(ttl);
+                hdr.appendChild(close);
+                var body = document.createElement('div');
+                body.style.cssText = 'font-size:13.5px;line-height:1.5;max-height:220px;overflow:auto;white-space:pre-wrap;color:#f1f5f9;';
+                body.textContent = {bodyJson};
+                var act = document.createElement('div');
+                act.style.cssText = 'display:flex;justify-content:flex-end;gap:8px;margin-top:10px;';
+                var cp = document.createElement('button');
+                cp.textContent = 'Çeviriyi Kopyala';
+                cp.style.cssText = 'background:#1e293b;color:#38bdf8;border:1px solid #334155;border-radius:6px;padding:4px 10px;font-size:12px;font-weight:600;cursor:pointer;';
+                cp.onclick = function() {{ navigator.clipboard?.writeText(body.textContent || ''); cp.textContent = 'Kopyalandı ✓'; }};
+                act.appendChild(cp);
+                box.appendChild(hdr);
+                box.appendChild(body);
+                box.appendChild(act);
+                (document.body || document.documentElement).appendChild(box);
+            }})();";
+        await WebView.CoreWebView2.ExecuteScriptAsync(script);
     }
 
     public void Dispose()

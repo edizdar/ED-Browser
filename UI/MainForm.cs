@@ -35,6 +35,7 @@ public sealed class MainForm : Form
     private readonly IconButton _secBtn;
     private readonly IconButton _vpnBtn;
     private readonly TextBox _urlBox;
+    private readonly IconButton _translateBtn;
     private readonly IconButton _readerBtn;
     private readonly IconButton _adShieldBtn;
     private readonly IconButton _bmStarBtn;
@@ -84,6 +85,13 @@ public sealed class MainForm : Form
     private readonly IconButton _extDismissBtn;
     private string? _detectedExtUrl;
     private string? _dismissedExtId;
+
+    private readonly Panel _translateBanner;
+    private readonly Label _translateBannerText;
+    private readonly ModernButton _translateRestoreBtn;
+    private readonly ModernButton _translateLangBtn;
+    private readonly IconButton _translateDismissBtn;
+    private bool _translateBannerDismissed;
 
     private readonly ModernCardPanel _findBar;
     private readonly RoundedTextBox _findInput;
@@ -333,6 +341,30 @@ public sealed class MainForm : Form
         };
         BuildAddressBarContextMenu();
 
+        _translateBtn = new IconButton
+        {
+            IconType = VectorIcon.Translate,
+            Dock = DockStyle.Right,
+            Size = new Size(28, 30),
+            IconSizePx = 14,
+            CornerRadius = 14
+        };
+        _translateBtn.SetTooltip("Sayfayı Çevir (Sol tık: Türkçe • Sağ tık: Dil seç)");
+        _translateBtn.MouseUp += (_, e) =>
+        {
+            if (e.Button == MouseButtons.Right)
+            {
+                ShowTranslateLanguageMenu(_translateBtn);
+            }
+            else if (e.Button == MouseButtons.Left)
+            {
+                if (_activeTab?.IsTranslated == true)
+                    ShowTranslateLanguageMenu(_translateBtn);
+                else
+                    _ = TranslateActiveTabAsync("tr");
+            }
+        };
+
         _readerBtn = new IconButton
         {
             IconType = VectorIcon.Book,
@@ -378,6 +410,7 @@ public sealed class MainForm : Form
         _omnibox.Controls.Add(_vpnBtn);
         _omnibox.Controls.Add(_secBtn);
         _omnibox.Controls.Add(_readerBtn);
+        _omnibox.Controls.Add(_translateBtn);
         _omnibox.Controls.Add(_adShieldBtn);
         _omnibox.Controls.Add(_bmStarBtn);
 
@@ -479,7 +512,7 @@ public sealed class MainForm : Form
 
         _extBtn = MakeToolBtn(VectorIcon.Puzzle, "Eklentiler ve Uzantı Mağazası (Ctrl+Shift+E)", (_, _) => OpenExtensionsDialog());
         _dlBtn = MakeToolBtn(VectorIcon.Download, "İndirilenler (Ctrl+Shift+J)", (_, _) => _sidePanel.Toggle("dl"));
-        _bmBtn = MakeToolBtn(VectorIcon.Bookmark, "Yer İmleri (Ctrl+Shift+O)", (_, _) => _sidePanel.Toggle("bm"));
+        _bmBtn = MakeToolBtn(VectorIcon.Bookmark, "Yer İmleri Paneli (Yönetici: Ctrl+Shift+O)", (_, _) => _sidePanel.Toggle("bm"));
         _histBtn = MakeToolBtn(VectorIcon.History, "Geçmiş (Ctrl+H)", (_, _) => _sidePanel.Toggle("hist"));
         _pwBtn = MakeToolBtn(VectorIcon.Key, "Şifre Yöneticisi", (_, _) => OpenPasswordManager());
         _incBtn = MakeToolBtn(VectorIcon.Incognito, "Gizli Pencere (Ctrl+Shift+P)", (_, _) => OpenIncognitoWindow());
@@ -846,6 +879,63 @@ public sealed class MainForm : Form
         _extInstallBanner.Controls.Add(_extInstallBtn);
         _extInstallBanner.Controls.Add(_extDismissBtn);
 
+        // Top Page Translation Banner
+        _translateBanner = new Panel
+        {
+            Height = 40,
+            Dock = DockStyle.Top,
+            Visible = false,
+            Padding = new Padding(14, 5, 14, 5)
+        };
+        _translateBannerText = new Label
+        {
+            Dock = DockStyle.Fill,
+            TextAlign = ContentAlignment.MiddleLeft,
+            Font = new Font("Segoe UI", 9.25f, FontStyle.Bold),
+            UseMnemonic = false
+        };
+        _translateRestoreBtn = new ModernButton
+        {
+            Text = "Orijinali Göster",
+            Primary = true,
+            Dock = DockStyle.Right,
+            Width = 132,
+            Height = 28
+        };
+        _translateRestoreBtn.FitWidthToText(120, 22);
+        _translateRestoreBtn.Click += async (_, _) => await RestoreActiveTabTranslationAsync();
+
+        _translateLangBtn = new ModernButton
+        {
+            Text = "Dil Değiştir ▾",
+            Dock = DockStyle.Right,
+            Width = 114,
+            Height = 28,
+            Margin = new Padding(0, 0, 6, 0)
+        };
+        _translateLangBtn.FitWidthToText(104, 22);
+        _translateLangBtn.Click += (_, _) => ShowTranslateLanguageMenu(_translateLangBtn);
+
+        _translateDismissBtn = new IconButton
+        {
+            IconType = VectorIcon.Close,
+            Dock = DockStyle.Right,
+            Size = new Size(28, 28),
+            IconSizePx = 12,
+            Margin = new Padding(6, 0, 0, 0)
+        };
+        _translateDismissBtn.Click += (_, _) =>
+        {
+            _translateBannerDismissed = true;
+            _translateBanner.Visible = false;
+        };
+
+        _translateBanner.Controls.Add(_translateBannerText);
+        _translateBanner.Controls.Add(_translateLangBtn);
+        _translateBanner.Controls.Add(new Panel { Dock = DockStyle.Right, Width = 6 });
+        _translateBanner.Controls.Add(_translateRestoreBtn);
+        _translateBanner.Controls.Add(_translateDismissBtn);
+
         // Optional Opera/Yandex-Style Left Quick-Access Sidebar
         _leftSidebar = new Panel
         {
@@ -897,6 +987,7 @@ public sealed class MainForm : Form
         Controls.Add(_devToolsPanel);
         Controls.Add(_sidePanel);
         Controls.Add(_pwBanner);
+        Controls.Add(_translateBanner);
         Controls.Add(_extInstallBanner);
         Controls.Add(_updateBanner);
         Controls.Add(_bookmarkBar);
@@ -957,7 +1048,7 @@ public sealed class MainForm : Form
     private void LayoutOmniboxText()
     {
         int left = _vpnBtn.Right + 6;
-        int right = _readerBtn.Left - 4;
+        int right = Math.Min(_translateBtn.Left, _readerBtn.Left) - 4;
         int h = _urlBox.PreferredHeight;
         _urlBox.Location = new Point(left, Math.Max(2, (_omnibox.Height - h) / 2));
         _urlBox.Width = Math.Max(60, right - left);
@@ -1061,8 +1152,8 @@ public sealed class MainForm : Form
         ZoomPercent = (int)Math.Round((_activeTab?.ZoomFactor ?? 1.0) * 100),
         IsFullscreen = _isFullscreen,
         NewTab = () => _ = AddTabAsync(),
-        NewWindow = OpenNewWindow,
-        NewIncognito = OpenIncognitoWindow,
+        NewWindow = () => OpenNewWindow(),
+        NewIncognito = () => OpenIncognitoWindow(),
         ReopenClosedTab = () => _ = ReopenClosedTabAsync(),
         TogglePinTab = TogglePinActiveTab,
         ToggleMuteTab = () => _activeTab?.ToggleMute(),
@@ -1102,10 +1193,8 @@ public sealed class MainForm : Form
         ExitApp = Close
     };
 
-    // ── TAB MANAGEMENT ──────────────────────────────────────────────────────────
-    public async Task AddTabAsync(string? url = null)
+    private void WireBrowserTabEvents(BrowserTab tab)
     {
-        var tab = new BrowserTab(_ctx, _contentHost, _incognito, _incognitoDir);
         tab.StateChanged += t => BeginInvoke(() => OnTabStateChanged(t));
         tab.OpenNewTabRequested += (_t, u) => BeginInvoke(() => { _ = AddTabAsync(u); });
         tab.UrlNavigated += (t, u) => BeginInvoke(() => { _ = CheckPasswordFillAsync(t, u); });
@@ -1113,6 +1202,18 @@ public sealed class MainForm : Form
         tab.DownloadUpdated += (_, _) => BeginInvoke(() => _sidePanel.RefreshIfOpen("dl"));
         tab.DownloadCompleted += (_, rec) => BeginInvoke(() => OnDownloadCompleted(rec));
         tab.PasswordOfferRequested += (_, payload) => BeginInvoke(() => ShowPasswordSaveOffer(payload));
+        tab.StoreInstallRequested += storeUrl => BeginInvoke(() => { _ = HandleStorePageInstallClickAsync(storeUrl); });
+        tab.OpenInNewWindowRequested += u => BeginInvoke(() => OpenNewWindow(u));
+        tab.OpenInIncognitoRequested += u => BeginInvoke(() => OpenIncognitoWindow(u));
+        tab.BookmarkUrlRequested += (title, u) => BeginInvoke(() => BookmarkExplicitUrl(title, u));
+        tab.SavePageRequested += () => BeginInvoke(() => { _ = SaveActivePageAsAsync(); });
+        tab.PrintRequested += () => BeginInvoke(() => _activeTab?.PrintPage());
+        tab.PrintToPdfRequested += () => BeginInvoke(() => { _ = SaveActivePageAsPdfAsync(); });
+        tab.ScreenshotRequested += () => BeginInvoke(ShowScreenshotMenu);
+        tab.ReaderModeRequested += () => BeginInvoke(() => { if (_activeTab is not null) _ = _activeTab.ToggleReaderModeAsync(); });
+        tab.TranslatePageRequested += lang => BeginInvoke(() => { _ = TranslateActiveTabAsync(lang); });
+        tab.RestoreOriginalLanguageRequested += () => BeginInvoke(() => { _ = RestoreActiveTabTranslationAsync(); });
+        tab.TranslateSelectionRequested += (txt, lang) => BeginInvoke(() => { if (_activeTab is not null) _ = _activeTab.ShowSelectionTranslationPopupAsync(txt, lang); });
         tab.AcceleratorForwarded += combo => BeginInvoke(() => HandleShortcut(combo));
         tab.FindRequested += () => BeginInvoke(ToggleFindBar);
         tab.BookmarkRequested += () => BeginInvoke(ToggleCurrentBookmark);
@@ -1120,6 +1221,13 @@ public sealed class MainForm : Form
         tab.InspectRequested += (x, y) => BeginInvoke(() => { _ = InspectElementInDevToolsAsync(x, y); });
         tab.ViewSourceRequested += () => BeginInvoke(() => { _ = ViewPageSourceAsync(); });
         tab.DevToolsElementPicked += json => BeginInvoke(() => { _ = HandleDevToolsElementPickedAsync(json); });
+    }
+
+    // ── TAB MANAGEMENT ──────────────────────────────────────────────────────────
+    public async Task AddTabAsync(string? url = null)
+    {
+        var tab = new BrowserTab(_ctx, _contentHost, _incognito, _incognitoDir);
+        WireBrowserTabEvents(tab);
 
         _tabs.Add(tab);
         await SwitchToTabAsync(tab);
@@ -1163,6 +1271,7 @@ public sealed class MainForm : Form
         SyncZoomBadge();
         UpdateAdShieldBadge();
         UpdateExtensionStoreBanner();
+        UpdateTranslateUi();
         if (_devToolsPanel.Visible)
             await _devToolsPanel.AttachToTabAsync(tab);
     }
@@ -1205,6 +1314,7 @@ public sealed class MainForm : Form
             SyncBookmarkStar();
             UpdateAdShieldBadge();
             UpdateExtensionStoreBanner();
+            UpdateTranslateUi();
         }
     }
 
@@ -1980,10 +2090,92 @@ public sealed class MainForm : Form
         _zoomResetBtn.IconColor = pct == 100 ? _palette.TextPrimary : _palette.Accent;
     }
 
-    private void OpenNewWindow()
+    private void OpenNewWindow(string? startUrl = null)
     {
-        var win = new MainForm(_ctx, _incognito, _ctx.Settings.HomePage);
+        var win = new MainForm(_ctx, _incognito, string.IsNullOrWhiteSpace(startUrl) ? _ctx.Settings.HomePage : startUrl);
         win.Show();
+    }
+
+    private void BookmarkExplicitUrl(string title, string url)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return;
+        using var dlg = new BookmarkEditDialog(_ctx.Bookmarks, null, title, url, _palette, () =>
+        {
+            _ctx.Storage.SaveBookmarks(_ctx.Bookmarks);
+            RenderBookmarksBar();
+            _sidePanel.RefreshIfOpen("bm");
+        });
+        if (dlg.ShowDialog(this) == DialogResult.OK)
+        {
+            _ctx.Storage.SaveBookmarks(_ctx.Bookmarks);
+            RenderBookmarksBar();
+            _sidePanel.RefreshIfOpen("bm");
+            SyncBookmarkStar();
+        }
+    }
+
+    private void UpdateTranslateUi()
+    {
+        bool isTr = _activeTab?.IsTranslated ?? false;
+        _translateBtn.IconColor = isTr ? _palette.Accent : _palette.TextSecondary;
+        _translateBtn.SetTooltip(isTr
+            ? $"Sayfa çevrildi ({TranslationService.GetLanguageDisplayName(_activeTab?.TranslatedLangCode)}) — Tıkla: Seçenekler"
+            : "Sayfayı Çevir (Sol tık: Türkçe • Sağ tık: Dil seç)");
+
+        if (isTr && !_translateBannerDismissed && _activeTab is not null)
+        {
+            var langName = TranslationService.GetLanguageDisplayName(_activeTab.TranslatedLangCode);
+            _translateBannerText.Text = $"🌐 Bu sayfa {langName} diline çevrildi.";
+            _translateBanner.Visible = true;
+        }
+        else
+        {
+            _translateBanner.Visible = false;
+        }
+    }
+
+    private void ShowTranslateLanguageMenu(Control anchor)
+    {
+        var menu = new ContextMenuStrip { Renderer = new ModernMenuRenderer(_palette), ShowImageMargin = false, Padding = new Padding(4) };
+        if (_activeTab?.IsTranslated == true)
+        {
+            menu.Items.Add("Orijinal Dile Dön", null, async (_, _) => await RestoreActiveTabTranslationAsync());
+            menu.Items.Add(new ToolStripSeparator());
+        }
+        foreach (var (code, name) in TranslationService.SupportedLanguages)
+        {
+            var targetCode = code;
+            bool cur = _activeTab?.IsTranslated == true && string.Equals(_activeTab.TranslatedLangCode, targetCode, StringComparison.OrdinalIgnoreCase);
+            menu.Items.Add((cur ? "✓ " : "   ") + name + " Diline Çevir", null, async (_, _) => await TranslateActiveTabAsync(targetCode));
+        }
+        menu.Show(anchor, new Point(0, anchor.Height + 2));
+    }
+
+    private async Task TranslateActiveTabAsync(string targetLang)
+    {
+        if (_activeTab is null || !_activeTab.HasNavigated) return;
+        _translateBannerDismissed = false;
+        _translateBannerText.Text = $"🌐 Sayfa {TranslationService.GetLanguageDisplayName(targetLang)} diline çevriliyor…";
+        _translateBanner.Visible = true;
+        _translateBtn.IconColor = _palette.Accent;
+
+        var res = await _activeTab.TranslatePageInPlaceAsync(targetLang);
+        if (!res.Ok)
+        {
+            _translateBanner.Visible = false;
+            UpdateTranslateUi();
+            MessageBox.Show(this, "Sayfa çevrilemedi:\n" + res.Error, "Sayfa Çevirisi", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+        UpdateTranslateUi();
+    }
+
+    private async Task RestoreActiveTabTranslationAsync()
+    {
+        if (_activeTab is null) return;
+        _translateBannerDismissed = false;
+        await _activeTab.RestoreOriginalPageLanguageAsync();
+        UpdateTranslateUi();
     }
 
     private async Task ReopenClosedTabAsync()
@@ -2050,6 +2242,26 @@ public sealed class MainForm : Form
         }
     }
 
+    private async Task HandleStorePageInstallClickAsync(string url)
+    {
+        if (_incognito || !ExtensionService.TryExtractStoreExtension(url, out var storeName, out var extId))
+            return;
+
+        if (_ctx.Extensions.Items.Any(x => x.StoreId.Equals(extId, StringComparison.OrdinalIgnoreCase)))
+        {
+            ShowToast("Eklenti Zaten Kurulu", "Bu eklenti ED Browser'da zaten yüklü.");
+            return;
+        }
+
+        if (_extInstallBanner.Visible && !_extInstallBtn.Enabled)
+            return;
+
+        _detectedExtUrl = url;
+        _extBannerText.Text = $"{storeName} eklentisi kuruluyor…";
+        _extInstallBanner.Visible = true;
+        await InstallDetectedStoreExtensionAsync();
+    }
+
     private async Task InstallDetectedStoreExtensionAsync()
     {
         if (string.IsNullOrEmpty(_detectedExtUrl)) return;
@@ -2059,6 +2271,7 @@ public sealed class MainForm : Form
         {
             var ext = await _ctx.Extensions.InstallFromStoreUrlOrIdAsync(_detectedExtUrl, _activeTab?.WebView?.CoreWebView2?.Profile);
             _extInstallBanner.Visible = false;
+            RefreshPinnedExtensionsStrip();
             ShowToast("Eklenti Kuruldu", $"{ext.Name} (v{ext.Version}) eklendi.");
         }
         catch (Exception ex)
@@ -2261,9 +2474,9 @@ public sealed class MainForm : Form
         }
     }
 
-    private void OpenIncognitoWindow()
+    private void OpenIncognitoWindow(string? startUrl = null)
     {
-        var incog = new MainForm(_ctx, incognito: true, initialUrl: _ctx.Settings.HomePage);
+        var incog = new MainForm(_ctx, incognito: true, initialUrl: string.IsNullOrWhiteSpace(startUrl) ? _ctx.Settings.HomePage : startUrl);
         incog.Show();
     }
 
@@ -2376,6 +2589,7 @@ public sealed class MainForm : Form
 
         BackColor = _palette.BaseBg;
         ForeColor = _palette.TextPrimary;
+        HoverTooltipManager.ApplyTheme(_palette);
 
         _tabBar.ApplyTheme(_palette);
         _verticalTabBar.ApplyTheme(_palette);
@@ -2394,6 +2608,9 @@ public sealed class MainForm : Form
         _secBtn.NormalBg = _palette.BaseBg;
         _secBtn.HoverBg = _palette.ElevatedBg;
         UpdateVpnBadge();
+        _translateBtn.NormalBg = _palette.BaseBg;
+        _translateBtn.HoverBg = _palette.ElevatedBg;
+        _translateBtn.IconColor = (_activeTab?.IsTranslated ?? false) ? _palette.Accent : _palette.TextSecondary;
         _readerBtn.NormalBg = _palette.BaseBg;
         _readerBtn.HoverBg = _palette.ElevatedBg;
         _readerBtn.IconColor = (_activeTab?.IsReaderMode ?? false) ? _palette.Accent : _palette.TextSecondary;
@@ -2458,6 +2675,14 @@ public sealed class MainForm : Form
         _extDismissBtn.NormalBg = _palette.ElevatedBg;
         _extDismissBtn.HoverBg = _palette.HoverBg;
         _extDismissBtn.IconColor = _palette.TextMuted;
+
+        _translateBanner.BackColor = _palette.ElevatedBg;
+        _translateBannerText.ForeColor = _palette.Accent;
+        _translateRestoreBtn.ApplyTheme(_palette);
+        _translateLangBtn.ApplyTheme(_palette);
+        _translateDismissBtn.NormalBg = _palette.ElevatedBg;
+        _translateDismissBtn.HoverBg = _palette.HoverBg;
+        _translateDismissBtn.IconColor = _palette.TextMuted;
 
         _leftSidebar.BackColor = _palette.SurfaceBg;
         foreach (var sb in _sidebarButtons)
@@ -2890,20 +3115,7 @@ public sealed class MainForm : Form
             {
                 try { tab.GroupColor = ColorTranslator.FromHtml(st.GroupColorHex); } catch { }
             }
-            tab.StateChanged += t => BeginInvoke(() => OnTabStateChanged(t));
-            tab.OpenNewTabRequested += (_t, u) => BeginInvoke(() => { _ = AddTabAsync(u); });
-            tab.UrlNavigated += (t, u) => BeginInvoke(() => { _ = CheckPasswordFillAsync(t, u); });
-            tab.DownloadStarted += (_, _) => BeginInvoke(() => _sidePanel.RefreshIfOpen("dl"));
-            tab.DownloadUpdated += (_, _) => BeginInvoke(() => _sidePanel.RefreshIfOpen("dl"));
-            tab.DownloadCompleted += (_, rec) => BeginInvoke(() => OnDownloadCompleted(rec));
-            tab.PasswordOfferRequested += (_, payload) => BeginInvoke(() => ShowPasswordSaveOffer(payload));
-            tab.AcceleratorForwarded += combo => BeginInvoke(() => HandleShortcut(combo));
-            tab.FindRequested += () => BeginInvoke(ToggleFindBar);
-            tab.BookmarkRequested += () => BeginInvoke(ToggleCurrentBookmark);
-            tab.ZoomChanged += (t, _) => BeginInvoke(() => { if (t == _activeTab) SyncZoomBadge(); });
-            tab.InspectRequested += (x, y) => BeginInvoke(() => { _ = InspectElementInDevToolsAsync(x, y); });
-            tab.ViewSourceRequested += () => BeginInvoke(() => { _ = ViewPageSourceAsync(); });
-            tab.DevToolsElementPicked += json => BeginInvoke(() => { _ = HandleDevToolsElementPickedAsync(json); });
+            WireBrowserTabEvents(tab);
 
             _tabs.Add(tab);
             if (i == activeIdx && !string.IsNullOrWhiteSpace(st.Url))
@@ -3079,6 +3291,16 @@ public sealed class MainForm : Form
                 Assert(popup.MenuItemCount >= 22 && popup.MaxItemRightEdge <= popup.Width,
                     $"AppMenuPopup renders {popup.MenuItemCount} rows cleanly inside {popup.Width}px width");
                 popup.SafeClose();
+
+                var testIcon = new IconButton { Size = new Size(32, 32), Location = new Point(20, 20) };
+                testIcon.SetTooltip("Eklentiler ve Uzantı Mağazası (Ctrl+Shift+E)");
+                owner.Controls.Add(testIcon);
+                HoverTooltipManager.ShowImmediateForTest(testIcon, testIcon.TooltipText);
+                Application.DoEvents();
+                Assert(HoverTooltipManager.IsShowing && HoverTooltipManager.ActiveText == "Eklentiler ve Uzantı Mağazası (Ctrl+Shift+E)",
+                    "HoverTooltipManager displays themed non-activating toolbar tooltip cleanly");
+                HoverTooltipManager.Hide();
+
                 owner.Close();
             }
 
@@ -3455,6 +3677,18 @@ public sealed class MainForm : Form
                 Assert(bmMgr.Visible, "BookmarkManagerDialog renders cleanly");
                 bmMgr.Close();
             }
+
+            // 13. Test TranslationService parsers & ContextMenu empty-submenu/duplicate pruning
+            var gtParsed = TranslationService.ParseGoogleTranslateResponse("[[[\"Merhaba dünya\",\"Hello world\",null,null,1]],null,\"en\"]");
+            var batchSplit = TranslationService.SplitTranslatedBatch("Birinci\n[[EDTR_9F42]]\nİkinci", 2);
+            bool ctxPruneOk =
+                !BrowserTab.ShouldKeepNativeContextMenuItem("moreTools", Microsoft.Web.WebView2.Core.CoreWebView2ContextMenuItemKind.Submenu, 0, false, false) &&
+                !BrowserTab.ShouldKeepNativeContextMenuItem("inspectElement", Microsoft.Web.WebView2.Core.CoreWebView2ContextMenuItemKind.Command, 0, false, false) &&
+                BrowserTab.ShouldKeepNativeContextMenuItem("paste", Microsoft.Web.WebView2.Core.CoreWebView2ContextMenuItemKind.Command, 0, true, false) &&
+                BrowserTab.ShouldKeepNativeContextMenuItem("copy", Microsoft.Web.WebView2.Core.CoreWebView2ContextMenuItemKind.Command, 0, false, true);
+            Assert(gtParsed.Ok && gtParsed.Translated == "Merhaba dünya" && gtParsed.DetectedSourceLang == "en" &&
+                   batchSplit is { Length: 2 } && batchSplit[0] == "Birinci" && batchSplit[1] == "İkinci" && ctxPruneOk,
+                "TranslationService parser/batcher & ContextMenu empty-submenu filter verified");
 
             dummyCtx.Favicons.Dispose();
             dummyCtx.VpnRouter.Dispose();
