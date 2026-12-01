@@ -44,6 +44,8 @@ public sealed class BrowserTab : IDisposable
     private string? _lastUpgradedFromHttpUrl;
     public double PlaybackSpeed { get; private set; } = 1.0;
     public int VolumeBoostPercent { get; private set; } = 100;
+    public MobileDeviceProfile? ActiveMobileProfile { get; private set; }
+    public bool IsMobileEmulationActive => ActiveMobileProfile is not null;
 
     private bool _disposed;
 
@@ -65,6 +67,7 @@ public sealed class BrowserTab : IDisposable
     public event Action? ReaderModeRequested;
     public event Action? QrCodeRequested;
     public event Action? ExportMarkdownRequested;
+    public event Action? ToggleMobileModeRequested;
     public event Action<string>? TranslatePageRequested;
     public event Action? RestoreOriginalLanguageRequested;
     public event Action<string, string>? TranslateSelectionRequested;
@@ -732,6 +735,7 @@ public sealed class BrowserTab : IDisposable
         e.MenuItems.Add(MakeCmd("PDF Olarak Kaydet", () => PrintToPdfRequested?.Invoke()));
         e.MenuItems.Add(MakeCmd("Makaleyi Markdown / Metin Kaydet", () => ExportMarkdownRequested?.Invoke()));
         e.MenuItems.Add(MakeCmd("Telefona Gönder (QR Kod)", () => QrCodeRequested?.Invoke()));
+        e.MenuItems.Add(MakeCmd(IsMobileEmulationActive ? "Masaüstü Görünümüne Dön (Ctrl+Shift+M)" : "Telefon Moduna Geç — Mobil Görünüm (Ctrl+Shift+M)", () => ToggleMobileModeRequested?.Invoke()));
         e.MenuItems.Add(MakeCmd("Ekran Görüntüsü Al (Ctrl+Shift+S)", () => ScreenshotRequested?.Invoke()));
         e.MenuItems.Add(MakeCmd(IsReaderMode ? "Okuyucu Modundan Çık" : "Okuyucu Modu (Ctrl+Alt+R)", () => ReaderModeRequested?.Invoke()));
         e.MenuItems.Add(MakeCmd("Sayfa Bağlantısını Kopyala", () =>
@@ -1521,6 +1525,100 @@ public sealed class BrowserTab : IDisposable
         }
     }
 
+    public async Task SetMobileEmulationAsync(MobileDeviceProfile? profile, bool reloadAfter = true)
+    {
+        ActiveMobileProfile = profile;
+        if (WebView?.CoreWebView2 is null)
+        {
+            StateChanged?.Invoke(this);
+            return;
+        }
+
+        try
+        {
+            var core = WebView.CoreWebView2;
+            if (profile is null)
+            {
+                await core.CallDevToolsProtocolMethodAsync("Emulation.clearDeviceMetricsOverride", "{}");
+                await core.CallDevToolsProtocolMethodAsync("Emulation.setTouchEmulationEnabled", "{\"enabled\":false}");
+                await core.CallDevToolsProtocolMethodAsync("Emulation.setEmitTouchEventsForMouse", "{\"enabled\":false}");
+                await core.CallDevToolsProtocolMethodAsync("Emulation.setUserAgentOverride", "{\"userAgent\":\"\"}");
+            }
+            else
+            {
+                var (uaJson, metricsJson, touchJson, mouseTouchJson) = BuildMobileCdpPayloads(profile);
+                await core.CallDevToolsProtocolMethodAsync("Emulation.setUserAgentOverride", uaJson);
+                await core.CallDevToolsProtocolMethodAsync("Emulation.setDeviceMetricsOverride", metricsJson);
+                await core.CallDevToolsProtocolMethodAsync("Emulation.setTouchEmulationEnabled", touchJson);
+                await core.CallDevToolsProtocolMethodAsync("Emulation.setEmitTouchEventsForMouse", mouseTouchJson);
+            }
+
+            if (reloadAfter && HasNavigated)
+                core.Reload();
+        }
+        catch { }
+
+        StateChanged?.Invoke(this);
+    }
+
+    public static (string UaPayload, string MetricsPayload, string TouchPayload, string MouseTouchPayload) BuildMobileCdpPayloads(MobileDeviceProfile profile)
+    {
+        object uaObj = profile.IncludeAndroidClientHints
+            ? new
+            {
+                userAgent = profile.UserAgent,
+                acceptLanguage = "tr-TR,tr;q=0.9,en-US;q=0.8,en;q=0.7",
+                platform = profile.Platform,
+                userAgentMetadata = new
+                {
+                    brands = new[]
+                    {
+                        new { brand = "Chromium", version = "131" },
+                        new { brand = "Google Chrome", version = "131" },
+                        new { brand = "Not_A Brand", version = "24" }
+                    },
+                    fullVersionList = new[]
+                    {
+                        new { brand = "Chromium", version = "131.0.6778.200" },
+                        new { brand = "Google Chrome", version = "131.0.6778.200" },
+                        new { brand = "Not_A Brand", version = "24.0.0.0" }
+                    },
+                    fullVersion = "131.0.6778.200",
+                    platform = "Android",
+                    platformVersion = "14.0.0",
+                    architecture = "",
+                    model = profile.ModelName,
+                    mobile = profile.IsPhone
+                }
+            }
+            : new
+            {
+                userAgent = profile.UserAgent,
+                acceptLanguage = "tr-TR,tr;q=0.9,en-US;q=0.8,en;q=0.7",
+                platform = profile.Platform
+            };
+
+        var metricsObj = new
+        {
+            width = profile.Width,
+            height = profile.Height,
+            deviceScaleFactor = profile.DeviceScaleFactor,
+            mobile = true,
+            screenWidth = profile.Width,
+            screenHeight = profile.Height,
+            screenOrientation = new { type = "portraitPrimary", angle = 0 }
+        };
+
+        var touchObj = new { enabled = true, maxTouchPoints = 5 };
+        var mouseTouchObj = new { enabled = true, configuration = "mobile" };
+
+        return (
+            JsonSerializer.Serialize(uaObj),
+            JsonSerializer.Serialize(metricsObj),
+            JsonSerializer.Serialize(touchObj),
+            JsonSerializer.Serialize(mouseTouchObj));
+    }
+
     public void Dispose()
     {
         if (_disposed) return;
@@ -1532,4 +1630,55 @@ public sealed class BrowserTab : IDisposable
             WebView = null;
         }
     }
+}
+
+public sealed record MobileDeviceProfile(
+    string Id,
+    string DisplayName,
+    string UserAgent,
+    string Platform,
+    string ModelName,
+    int Width,
+    int Height,
+    double DeviceScaleFactor,
+    bool IsPhone,
+    bool IncludeAndroidClientHints)
+{
+    public static readonly MobileDeviceProfile AndroidPixel8 = new(
+        "pixel8",
+        "Android — Google Pixel 8 (412×915)",
+        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.6778.200 Mobile Safari/537.36",
+        "Linux armv8l",
+        "Pixel 8",
+        412,
+        915,
+        2.625,
+        IsPhone: true,
+        IncludeAndroidClientHints: true);
+
+    public static readonly MobileDeviceProfile IPhone15Pro = new(
+        "iphone15pro",
+        "iPhone 15 Pro — iOS 17 Safari (393×852)",
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 17_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Mobile/15E148 Safari/604.1",
+        "iPhone",
+        "iPhone",
+        393,
+        852,
+        3.0,
+        IsPhone: true,
+        IncludeAndroidClientHints: false);
+
+    public static readonly MobileDeviceProfile IPadAir = new(
+        "ipadair",
+        "iPad Air — Tablet Görünümü (820×1180)",
+        "Mozilla/5.0 (iPad; CPU OS 17_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Mobile/15E148 Safari/604.1",
+        "iPad",
+        "iPad",
+        820,
+        1180,
+        2.0,
+        IsPhone: false,
+        IncludeAndroidClientHints: false);
+
+    public static readonly MobileDeviceProfile[] AllPresets = { AndroidPixel8, IPhone15Pro, IPadAir };
 }

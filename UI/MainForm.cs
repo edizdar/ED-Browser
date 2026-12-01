@@ -1156,6 +1156,7 @@ public sealed class MainForm : Form
         HasNavigatedTab = _activeTab?.HasNavigated ?? false,
         IsPageTranslated = _activeTab?.IsTranslated ?? false,
         IsCurrentSiteForceDark = IsHostForceDark(TryGetHost(_activeTab?.Url)),
+        IsMobileModeActive = _activeTab?.IsMobileEmulationActive ?? false,
         ZoomPercent = (int)Math.Round((_activeTab?.ZoomFactor ?? 1.0) * 100),
         IsFullscreen = _isFullscreen,
         NewTab = () => _ = AddTabAsync(),
@@ -1196,6 +1197,7 @@ public sealed class MainForm : Form
         ShowQrCode = ShowQrCodeDialog,
         OpenMediaBoost = ShowMediaBoostDialog,
         ToggleForceDarkSite = () => _ = ToggleForceDarkCurrentSiteAsync(),
+        ToggleMobileMode = () => _ = ToggleMobileModeQuickAsync(),
         OpenCommandPalette = ShowCommandPalette,
         OpenPageWatcher = OpenPageWatcherDialog,
         ViewPageSource = () => _ = ViewPageSourceAsync(),
@@ -1232,6 +1234,7 @@ public sealed class MainForm : Form
         tab.ReaderModeRequested += () => BeginInvoke(() => { if (_activeTab is not null) _ = _activeTab.ToggleReaderModeAsync(); });
         tab.QrCodeRequested += () => BeginInvoke(ShowQrCodeDialog);
         tab.ExportMarkdownRequested += () => BeginInvoke(() => { _ = ExportActiveArticleMarkdownAsync(); });
+        tab.ToggleMobileModeRequested += () => BeginInvoke(() => { _ = ToggleMobileModeQuickAsync(); });
         tab.TranslatePageRequested += lang => BeginInvoke(() => { _ = TranslateActiveTabAsync(lang); });
         tab.RestoreOriginalLanguageRequested += () => BeginInvoke(() => { _ = RestoreActiveTabTranslationAsync(); });
         tab.TranslateSelectionRequested += (txt, lang) => BeginInvoke(() => { if (_activeTab is not null) _ = _activeTab.ShowSelectionTranslationPopupAsync(txt, lang); });
@@ -2589,6 +2592,7 @@ public sealed class MainForm : Form
         }
         if (mods == (Keys.Control | Keys.Shift) && key == Keys.L) { ToggleLeftSidebarVisibility(); return true; }
         if (mods == (Keys.Control | Keys.Shift) && key == Keys.V) { ToggleVerticalTabs(); return true; }
+        if (mods == (Keys.Control | Keys.Shift) && key == Keys.M) { _ = ToggleMobileModeQuickAsync(); return true; }
         if (mods == (Keys.Control | Keys.Shift) && key == Keys.X) { _ = ToggleSplitViewAsync(); return true; }
         if (mods == (Keys.Control | Keys.Alt) && key == Keys.R) { if (_activeTab is not null) _ = _activeTab.ToggleReaderModeAsync(); return true; }
         if (mods == Keys.Shift && key == Keys.Escape) { OpenTaskManager(); return true; }
@@ -3011,6 +3015,19 @@ public sealed class MainForm : Form
         }
 
         menu.Items.Add(new ToolStripSeparator());
+        var mobileSub = new ToolStripMenuItem(_activeTab?.IsMobileEmulationActive == true
+            ? $"Telefon Modu: {_activeTab.ActiveMobileProfile!.ModelName} ✓"
+            : "Telefon Modu — Mobil Görünüm (Ctrl+Shift+M)");
+        foreach (var preset in MobileDeviceProfile.AllPresets)
+        {
+            var pr = preset;
+            bool isCur = _activeTab?.ActiveMobileProfile?.Id == pr.Id;
+            mobileSub.DropDownItems.Add(isCur ? $"✓ {pr.DisplayName}" : pr.DisplayName, null, (_, _) => _ = ApplyMobileProfileAsync(pr));
+        }
+        mobileSub.DropDownItems.Add(new ToolStripSeparator());
+        mobileSub.DropDownItems.Add("Masaüstü Görünümüne Dön", null, (_, _) => _ = ApplyMobileProfileAsync(null));
+        menu.Items.Add(mobileSub);
+
         menu.Items.Add("Telefona Gönder (QR Kod)", null, (_, _) => ShowQrCodeDialog());
         menu.Items.Add("Video Hız & Ses Yükseltici (%300)", null, (_, _) => ShowMediaBoostDialog());
         menu.Items.Add("Sayfa Değişiklik Takipçisi", null, (_, _) => OpenPageWatcherDialog());
@@ -3025,6 +3042,23 @@ public sealed class MainForm : Form
     }
 
     // ── v5.1 PRODUCTIVITY SUITE (COMMAND PALETTE, FORCE DARK, QR, MEDIA BOOST, WATCHER, MARKDOWN) ──
+    private async Task ToggleMobileModeQuickAsync()
+    {
+        if (_activeTab is null || !_activeTab.HasNavigated) return;
+        await ApplyMobileProfileAsync(_activeTab.IsMobileEmulationActive ? null : MobileDeviceProfile.AndroidPixel8);
+    }
+
+    private async Task ApplyMobileProfileAsync(MobileDeviceProfile? profile)
+    {
+        if (_activeTab is null || !_activeTab.HasNavigated) return;
+        await _activeTab.SetMobileEmulationAsync(profile, reloadAfter: true);
+        RenderTabs();
+        if (profile is not null)
+            ShowToast("Telefon Modu Aktif", $"{profile.DisplayName} (Gerçek CDP + Touch + Client Hints)");
+        else
+            ShowToast("Masaüstü Modu", "Sekme masaüstü görünümüne döndürüldü.");
+    }
+
     private bool IsHostForceDark(string host) =>
         _ctx.Settings.ForceDarkAllSites ||
         (!string.IsNullOrEmpty(host) && _ctx.Settings.ForceDarkHosts.Contains(host, StringComparer.OrdinalIgnoreCase));
@@ -3120,6 +3154,10 @@ public sealed class MainForm : Form
         entries.Add(new("Komut", "Yeni Sekme Aç", "Boş yeni sekme", "Ctrl+T", () => _ = AddTabAsync()));
         entries.Add(new("Komut", "VPN & Gizlilik Kalkanı", "Ücretsiz tek tık VPN & sanal konum", "", ShowVpnPrivacyPopup));
         entries.Add(new("Komut", "Bu Sitede Zorunlu Koyu Mod", "Açık siteyi göz dostu koyu moda çevir", "", () => _ = ToggleForceDarkCurrentSiteAsync()));
+        entries.Add(new("Komut", "Telefon Modu — Android Pixel 8", "Gerçek mobil UA + Client Hints + Touch", "Ctrl+Shift+M", () => _ = ApplyMobileProfileAsync(MobileDeviceProfile.AndroidPixel8)));
+        entries.Add(new("Komut", "Telefon Modu — iPhone 15 Pro", "iOS 17 Safari mobil görünüm + Touch", "", () => _ = ApplyMobileProfileAsync(MobileDeviceProfile.IPhone15Pro)));
+        entries.Add(new("Komut", "Tablet Modu — iPad Air", "820×1180 tablet görünümü", "", () => _ = ApplyMobileProfileAsync(MobileDeviceProfile.IPadAir)));
+        entries.Add(new("Komut", "Masaüstü Görünümüne Dön", "Aktif sekmede telefon modunu kapat", "", () => _ = ApplyMobileProfileAsync(null)));
         entries.Add(new("Komut", "Telefona Gönder (QR Kod)", "Açık sayfanın çevrimdışı QR kodunu göster", "", ShowQrCodeDialog));
         entries.Add(new("Komut", "Video Hız & Ses Yükseltici (%300)", "Oynatma hızı (0.5x–3x) & ses artırma", "", ShowMediaBoostDialog));
         entries.Add(new("Komut", "Sayfa Değişiklik Takipçisi", "Fiyat / duyuru / içerik izleyici", "", OpenPageWatcherDialog));
@@ -4019,6 +4057,13 @@ public sealed class MainForm : Form
                 Assert(pwDlg.Visible, "PageWatcherDialog renders cleanly");
                 pwDlg.Close();
             }
+
+            // 15. Test Native CDP Mobile Device Emulation payloads (UA + Client Hints + Metrics + Touch)
+            var (mUa, mMet, mTch, mMse) = BrowserTab.BuildMobileCdpPayloads(MobileDeviceProfile.AndroidPixel8);
+            Assert(mUa.Contains("\"mobile\":true") && mUa.Contains("Pixel 8") && mUa.Contains("userAgentMetadata") &&
+                   mMet.Contains("\"width\":412") && mMet.Contains("\"mobile\":true") &&
+                   mTch.Contains("\"maxTouchPoints\":5") && mMse.Contains("\"configuration\":\"mobile\""),
+                "Native CDP Mobile Emulation emits full Android Pixel 8 UA, Client Hints, Viewport & Touch payloads");
 
             dummyCtx.Favicons.Dispose();
             dummyCtx.VpnRouter.Dispose();

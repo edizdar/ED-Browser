@@ -2,6 +2,17 @@
 
 ---
 
+## v5.1.1 — Gerçek Chromium CDP Telefon Modu (Mobil Görünüm + Touch + Client Hints)
+- 📱 **Motor Seviyesinde Gerçek Telefon Modu (`Ctrl+Shift+M` — `UI/BrowserTab.cs`, `UI/MainForm.cs`):**
+  - Sıradan tarayıcı eklentileri yalnızca `User-Agent` başlığını değiştirdiği için modern sitelerde (Instagram, TikTok, YouTube Mobile, e-ticaret) başarısız olur. ED Browser artık doğrudan Chromium DevTools Protocol (**CDP**) katmanından 4 sinyali birden gerçek cihaz gibi sunar:
+    1. **`Emulation.setUserAgentOverride` + `userAgentMetadata`** (`User-Agent` + `Sec-CH-UA-Mobile: ?1`, `Sec-CH-UA-Platform: "Android"`, `Sec-CH-UA-Model: "Pixel 8"`, `navigator.userAgentData.mobile === true`)
+    2. **`Emulation.setDeviceMetricsOverride`** (gerçek mobil viewport + `deviceScaleFactor` + dikey yönelim)
+    3. **`Emulation.setTouchEmulationEnabled` (`maxTouchPoints: 5`)**
+    4. **`Emulation.setEmitTouchEventsForMouse` (`configuration: "mobile"`)** — fare tıklamaları/sürüklemeleri gerçek dokunmatik olaylara dönüşür.
+  - **Sekme Bazlı 3 Hazır Cihaz Profili:** **Android — Google Pixel 8 (412×915)**, **iPhone 15 Pro — iOS 17 Safari (393×852)**, **iPad Air (820×1180)** ve tek tıkla **Masaüstü Görünümüne Dön** (`🔒` site menüsü, `⋮ → Sayfa ve Çeviri`, sağ tık menüsü, `Ctrl+Shift+M` veya `Ctrl+K` Komut Paleti).
+
+---
+
 ## v5.1.0 — 7 Yeni Üretkenlik & Gizlilik Özelliği Paketi
 - ⌨️ **Hızlı Komut Paleti (`Ctrl+K` — `UI/CommandPalettePopup.cs`):**
   - Açık sekmeler, tüm yer imleri (klasörler dahil), son geçmiş ve 19 tarayıcı komutunda anlık arama ve `↑↓` + `Enter` ile doğrudan çalıştırma.
