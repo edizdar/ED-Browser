@@ -362,12 +362,14 @@ public static partial class ProxyService
 
         var tProxyScrape = FetchProxyScrapeCandidatesAsync(fetchHttp, ct);
         var tGeoNode = FetchGeoNodeCandidatesAsync(fetchHttp, ct);
-        var tGhHttp = FetchPlainTextProxyListAsync(fetchHttp, "https://raw.githubusercontent.com/TheSpeedX/PROXY-List/master/http.txt", "http", 65, ct);
-        var tGhSocks = FetchPlainTextProxyListAsync(fetchHttp, "https://raw.githubusercontent.com/TheSpeedX/PROXY-List/master/socks5.txt", "socks5", 65, ct);
-        await Task.WhenAll(tProxyScrape, tGeoNode, tGhHttp, tGhSocks).ConfigureAwait(false);
+        var tMonoHttp = FetchPlainTextProxyListAsync(fetchHttp, "https://raw.githubusercontent.com/monosans/proxy-list/main/proxies/http.txt", "http", 70, ct);
+        var tMonoSocks = FetchPlainTextProxyListAsync(fetchHttp, "https://raw.githubusercontent.com/monosans/proxy-list/main/proxies/socks5.txt", "socks5", 70, ct);
+        var tGhHttp = FetchPlainTextProxyListAsync(fetchHttp, "https://raw.githubusercontent.com/TheSpeedX/PROXY-List/master/http.txt", "http", 55, ct);
+        var tGhSocks = FetchPlainTextProxyListAsync(fetchHttp, "https://raw.githubusercontent.com/TheSpeedX/PROXY-List/master/socks5.txt", "socks5", 55, ct);
+        await Task.WhenAll(tProxyScrape, tGeoNode, tMonoHttp, tMonoSocks, tGhHttp, tGhSocks).ConfigureAwait(false);
 
-        // Interleave all 4 sources so HTTP & SOCKS5 relays from fresh feeds are balanced
-        var sources = new[] { tProxyScrape.Result, tGeoNode.Result, tGhHttp.Result, tGhSocks.Result };
+        // Interleave all 6 sources so HTTP & SOCKS5 relays from the freshest feeds are balanced
+        var sources = new[] { tMonoHttp.Result, tMonoSocks.Result, tProxyScrape.Result, tGeoNode.Result, tGhHttp.Result, tGhSocks.Result };
         int maxCount = sources.Max(s => s.Count);
         for (int i = 0; i < maxCount; i++)
         {
@@ -385,11 +387,11 @@ public static partial class ProxyService
         var ordered = (hasRegion
             ? candidates.Values
                 .OrderByDescending(c => MatchesRegion(c.CountryCode, regionFilter))
-                .Take(120)
-            : candidates.Values.Take(120)).ToList();
+                .Take(160)
+            : candidates.Values.Take(160)).ToList();
 
         var verified = new ConcurrentBag<FreeVpnServer>();
-        using var sem = new SemaphoreSlim(28, 28);
+        using var sem = new SemaphoreSlim(36, 36);
         using var verifyCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
 
         var tasks = ordered.Select(async cand =>

@@ -1028,6 +1028,8 @@ public sealed class MainForm : Form
                     await AddTabAsync(_ctx.Settings.HomePage);
                 if (_ctx.Settings.VpnEnabled && _ctx.Settings.ProxyMode == ProxyMode.FreeCommunity)
                     _ = EnsureHealthyFreeServerOnStartupAsync();
+                else
+                    _ = PrewarmFreeVpnPoolSilentlyAsync();
             }
             else
             {
@@ -1037,6 +1039,8 @@ public sealed class MainForm : Form
                 await AddTabAsync(startUrl);
                 if (_ctx.Settings.VpnEnabled && _ctx.Settings.ProxyMode == ProxyMode.FreeCommunity)
                     _ = EnsureHealthyFreeServerOnStartupAsync();
+                else
+                    _ = PrewarmFreeVpnPoolSilentlyAsync();
             }
             RefreshMemoryBadge();
             if (!_incognito && !skipInitialNavigate && _ctx.Settings.CheckUpdatesOnStartup)
@@ -2831,6 +2835,33 @@ public sealed class MainForm : Form
         if (IsDisposed || !IsHandleCreated) return;
         if (!_ctx.Settings.VpnEnabled || _ctx.Settings.ProxyMode != ProxyMode.FreeCommunity) return;
         _ = EnsureHealthyFreeServerOnStartupAsync(forceRescan: true);
+    }
+
+    private async Task PrewarmFreeVpnPoolSilentlyAsync()
+    {
+        try
+        {
+            await Task.Delay(3000);
+            if (IsDisposed) return;
+            if (_ctx.CachedFreeVpnServers.Count > 0 &&
+                (DateTime.UtcNow - _ctx.CachedFreeVpnServersUtc).TotalMinutes < 4)
+                return;
+
+            if (!await _vpnRefreshLock.WaitAsync(0)) return;
+            try
+            {
+                var found = await ProxyService.DiscoverVerifiedFreeRelaysAsync(8, "ALL");
+                if (IsDisposed || found.Count == 0) return;
+                _ctx.CachedFreeVpnServers = found;
+                _ctx.CachedFreeVpnServersUtc = DateTime.UtcNow;
+                _ctx.VpnRouter.SetFreeFailoverPool(found);
+            }
+            finally
+            {
+                _vpnRefreshLock.Release();
+            }
+        }
+        catch { }
     }
 
     private async Task EnsureHealthyFreeServerOnStartupAsync(bool forceRescan = false)

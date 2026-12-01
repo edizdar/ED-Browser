@@ -2,6 +2,17 @@
 
 ---
 
+## v5.0.5 — Opera VPN Tarzı Tek Tık Ücretsiz VPN Arayüzü, Açılışta Hazır Sunucu Havuzu & 6 Kaynaklı Hızlı Tarama
+- 🛡️ **Opera VPN Tarzı Sade & Tek Tık VPN Penceresi (`UI/VpnPrivacyPopup.cs`):**
+  - Karmaşık teknik ayarlar ilk ekrandan kaldırılıp tek bir büyük **`Ücretsiz VPN` Aç/Kapat** anahtarı, **4 Sanal Konum düğmesi** (`En İyi Konum`, `Avrupa`, `Amerika`, `Asya`), **`↻ Hızlı Sunucuya Geç`**, **`IP Kontrol Et`** ve otomatik çıkış IP göstergesiyle Opera VPN sadeliğine kavuşturuldu.
+  - Tüm ileri düzey özellikler (`Kill Switch`, `Cloudflare WARP`, `Tor`, özel proxy profilleri, `Reklam Engelleyici`, `HTTPS-Only`, `WebRTC`, `DoH`) tek tıkla açılıp kapanabilen **`⚙ Gelişmiş Ayarlar & Gizlilik Kalkanı ▾`** çekmecesinde korundu.
+- ⚡ **Açılışta Arka Planda Hazır Sunucu Havuzu (`Pre-warmed Pool` — `UI/MainForm.cs`):**
+  - Tarayıcı açıldıktan 3 saniye sonra arka planda sessizce en hızlı çoklu-site doğrulamalı sunucular önceden hazırlanır; `VPN` düğmesine basıldığında beklemeden anında bağlanılır.
+- 🌍 **6 Canlı Kaynaktan Hızlı Röle Tarama (`Services/ProxyService.cs`):**
+  - `monosans/proxy-list` (5 dakikada bir güncellenen HTTP & SOCKS5 listeleri) + ProxyScrape + GeoNode + TheSpeedX kaynakları birleştirilip 36 eşzamanlı bağlantıyla 160 aday üzerinden 3 siteli HTTPS/TLS doğrulaması yapılarak çok daha fazla ve düşük gecikmeli çalışan sunucu bulunur.
+
+---
+
 ## v5.0.4 — Kategorize Açılır `⋮` Uygulama Menüsü & Kararlı Çok Kaynaklı VPN Tünel Motoru
 - 🗂️ **Kategorize & Açılır Alt Menülü `⋮` Uygulama Menüsü (`UI/AppMenuPopup.cs`):**
   - 34 satırlık uzun dikey menü yerine, kaydırma gerektirmeyen **15 kompakt ana satır + 5 düzenli açılır alt menü (`▸`)** mimarisine geçildi:

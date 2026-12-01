@@ -5,8 +5,10 @@ using EDBrowser.Services;
 namespace EDBrowser.UI;
 
 /// <summary>
-/// Instant 1-Click VPN, Region-Filtered Free Server Scanner, Live Bandwidth Monitor,
-/// Kill Switch, WARP/Tor/Custom Profile switcher, and Privacy Shield popup.
+/// Opera-VPN-style effortless 1-Click VPN popup:
+/// Big ON/OFF switch, 4 clean Location pills (En İyi Konum / Avrupa / Amerika / Asya),
+/// instant 1-click server rotation, live speed & exit IP badge, plus a collapsible
+/// Advanced & Privacy Shield drawer (Kill Switch, WARP, Tor, Custom Profiles, DoH, AdBlock).
 /// </summary>
 public sealed class VpnPrivacyPopup : Form
 {
@@ -30,10 +32,10 @@ public sealed class VpnPrivacyPopup : Form
 
     private static readonly (string Code, string Label)[] Regions =
     {
-        ("ALL", "Tümü (En Hızlı)"),
-        ("EU", "Avrupa (EU)"),
-        ("US", "Amerika (US)"),
-        ("AS", "Asya (AS)")
+        ("ALL", "En İyi Konum"),
+        ("EU", "Avrupa"),
+        ("US", "Amerika"),
+        ("AS", "Asya")
     };
 
     private static List<FreeVpnServer> _cachedServers = new();
@@ -43,9 +45,17 @@ public sealed class VpnPrivacyPopup : Form
     private readonly ThemePalette _p;
     private readonly Action _onSettingsChanged;
     private readonly Action<string> _openTabAction;
+    private readonly Point _anchorBottomLeftScreen;
     private readonly System.Windows.Forms.Timer _outsideClickTimer;
     private readonly System.Windows.Forms.Timer _bwTimer;
+    private readonly Panel _host;
+    private readonly Panel _advancedPanel;
+    private readonly IconButton _advancedToggleBtn;
+    private readonly int _popupW;
+    private readonly int _compactHeight;
+    private readonly int _expandedHeight;
     private readonly float _sc;
+    private bool _advancedExpanded;
     private bool _closing;
     private bool _suppressOutsideDismiss;
     private bool _comboDropDownOpen;
@@ -56,16 +66,20 @@ public sealed class VpnPrivacyPopup : Form
     private readonly Label _heroStatusLbl;
     private readonly Label _bwLbl;
     private readonly ModernToggleSwitch _vpnToggle;
+    private readonly Dictionary<string, IconButton> _regionBtns = new(StringComparer.OrdinalIgnoreCase);
+    private readonly IconButton _nextServerBtn;
+    private readonly IconButton _testIpBtn;
+    private readonly Label _ipResultLbl;
+
+    // Advanced drawer controls
     private readonly ModernToggleSwitch _killSwitchToggle;
     private readonly ComboBox _modeCombo;
-    private readonly ComboBox _regionCombo;
     private readonly ComboBox _freeServerCombo;
     private readonly ModernButton _scanBtn;
     private readonly ComboBox _profileCombo;
     private readonly RoundedTextBox _proxyBox;
     private readonly ComboBox _dohCombo;
     private readonly Label _tunnelProbeLbl;
-    private readonly Label _ipResultLbl;
 
     public bool IsComboDropDownGuardActive => _comboDropDownOpen || _suppressOutsideDismiss;
 
@@ -92,8 +106,16 @@ public sealed class VpnPrivacyPopup : Form
         _ownerForm = ownerForm;
         _ctx = ctx;
         _p = palette;
+        _anchorBottomLeftScreen = anchorBottomLeftScreen;
         _onSettingsChanged = onSettingsChanged;
         _openTabAction = openTabAction;
+
+        // Hydrate from session-wide pre-warmed pool
+        if (_ctx.CachedFreeVpnServers.Count > 0 &&
+            (DateTime.UtcNow - _ctx.CachedFreeVpnServersUtc).TotalMinutes < 6)
+        {
+            _cachedServers = _ctx.CachedFreeVpnServers.ToList();
+        }
 
         AutoScaleMode = AutoScaleMode.Dpi;
         AutoScaleDimensions = new SizeF(96F, 96F);
@@ -109,23 +131,23 @@ public sealed class VpnPrivacyPopup : Form
         _sc = DeviceDpi > 0 ? DeviceDpi / 96f : 1f;
         int S(int px) => (int)Math.Round(px * _sc);
 
-        int popupW = S(428);
+        _popupW = S(388);
         int padX = S(14);
-        int innerW = popupW - padX * 2;
+        int innerW = _popupW - padX * 2;
 
-        var host = new Panel
+        _host = new Panel
         {
             Dock = DockStyle.Fill,
-            AutoScroll = false,
-            BackColor = _p.SurfaceBg
+            BackColor = _p.SurfaceBg,
+            AutoScroll = false
         };
-        Controls.Add(host);
+        Controls.Add(_host);
 
         var s = _ctx.Settings;
-        int y = S(10);
+        int y = S(12);
 
-        // ── Hero 1-Click Instant VPN Switch Card ──────────────────────────────────
-        int heroH = S(78);
+        // ── 1. Opera-Style Hero Power Card ────────────────────────────────────────
+        int heroH = S(82);
         _heroCard = new ModernCardPanel
         {
             Location = new Point(padX, y),
@@ -133,131 +155,215 @@ public sealed class VpnPrivacyPopup : Form
             FillColor = _p.ElevatedBg,
             BorderColor = s.VpnEnabled ? _p.Green : _p.Border
         };
-        var titleLbl = new Label
+
+        int togW = S(54);
+        int togH = S(28);
+        var heroTitle = new Label
         {
-            Text = "VPN Koruması (Anlık — Yeniden Başlatma Yok)",
-            Location = new Point(S(12), S(8)),
-            Size = new Size(innerW - S(76), S(20)),
-            Font = new Font("Segoe UI", 9.25f, FontStyle.Bold),
+            Text = "Ücretsiz VPN",
+            Location = new Point(S(14), S(10)),
+            Size = new Size(innerW - togW - S(30), S(24)),
+            Font = new Font("Segoe UI", 11.5f, FontStyle.Bold),
             ForeColor = _p.TextPrimary,
             BackColor = Color.Transparent,
             UseMnemonic = false
         };
+
         _heroStatusLbl = new Label
         {
-            Location = new Point(S(12), S(30)),
-            Size = new Size(innerW - S(76), S(20)),
-            Font = new Font("Segoe UI", 8.25f, FontStyle.Bold),
+            Location = new Point(S(14), S(35)),
+            Size = new Size(innerW - togW - S(30), S(20)),
+            Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
+            BackColor = Color.Transparent,
+            AutoEllipsis = true,
+            UseMnemonic = false
+        };
+
+        _bwLbl = new Label
+        {
+            Text = "Hız: ↓ 0.0 KB/s   ↑ 0.0 KB/s",
+            Location = new Point(S(14), S(56)),
+            Size = new Size(innerW - S(28), S(18)),
+            Font = new Font("Segoe UI", 7.75f),
             ForeColor = _p.TextMuted,
             BackColor = Color.Transparent,
             AutoEllipsis = true,
             UseMnemonic = false
         };
-        _bwLbl = new Label
-        {
-            Text = "Hız: ↓ 0.0 KB/s   ↑ 0.0 KB/s",
-            Location = new Point(S(12), S(51)),
-            Size = new Size(innerW - S(76), S(18)),
-            Font = new Font("Segoe UI", 7.75f),
-            ForeColor = _p.TextSecondary,
-            BackColor = Color.Transparent,
-            UseMnemonic = false
-        };
+
         _vpnToggle = new ModernToggleSwitch
         {
             Checked = s.VpnEnabled,
-            Location = new Point(innerW - S(60), S(25)),
-            Size = new Size(S(48), S(26)),
-            OnColorStart = Color.FromArgb(16, 185, 129),
-            OnColorEnd = _p.Green,
+            Location = new Point(innerW - togW - S(14), S(18)),
+            Size = new Size(togW, togH),
+            OnColorStart = _p.Green,
+            OnColorEnd = _p.Accent,
             OffTrackColor = _p.Border
         };
-        _heroCard.Controls.AddRange(new Control[] { titleLbl, _heroStatusLbl, _bwLbl, _vpnToggle });
-        host.Controls.Add(_heroCard);
-        y += heroH + S(8);
 
-        // ── Section 1: Connection Mode, Region Filter & Free Server Scanner ───────
-        y = AddSectionTitle(host, "1. VPN Türü, Bölge Filtresi & Sunucu Seçimi", y, padX, innerW, S);
+        _heroCard.Controls.AddRange(new Control[] { heroTitle, _heroStatusLbl, _bwLbl, _vpnToggle });
+        _host.Controls.Add(_heroCard);
+        y += heroH + S(12);
 
-        int modeIdx = Array.IndexOf(ModeOrder, s.ProxyMode);
-        if (modeIdx < 0) modeIdx = 0;
-
-        int regW = S(136);
-        int gap = S(6);
-        _modeCombo = MakeCombo(new Point(padX, y), innerW - regW - gap, new[]
+        // ── 2. 4 Clean Opera-Style Virtual Location Pills ─────────────────────────
+        var locTitle = new Label
         {
-            "Ücretsiz Otomatik VPN (Çoklu Doğrulama)",
-            "Cloudflare WARP Yerel (:40000)",
-            "Tor Ağı Yerel (:9050 / :9150)",
-            "Özel VPN / SOCKS5 / HTTPS"
-        }, modeIdx);
-        int regIdx = Math.Max(0, Array.FindIndex(Regions, r => r.Code.Equals(s.VpnPreferredRegion, StringComparison.OrdinalIgnoreCase)));
-        _regionCombo = MakeCombo(new Point(padX + innerW - regW, y), regW, Regions.Select(r => r.Label).ToArray(), regIdx);
-        host.Controls.AddRange(new Control[] { _modeCombo, _regionCombo });
-        y += S(32);
-
-        // Built-in Verified Free Server Picker + Live Scanner Button
-        int scanBtnW = S(104);
-        int freeComboW = innerW - scanBtnW - gap;
-        _freeServerCombo = MakeCombo(new Point(padX, y), freeComboW, Array.Empty<string>(), 0);
-        _scanBtn = new ModernButton
-        {
-            Text = "Sunucu Bul",
-            Primary = true,
-            Location = new Point(padX + freeComboW + gap, y),
-            Size = new Size(scanBtnW, S(28))
+            Text = "Sanal Konum",
+            Location = new Point(padX, y),
+            Size = new Size(innerW, S(18)),
+            Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
+            ForeColor = _p.TextSecondary,
+            UseMnemonic = false
         };
-        _scanBtn.ApplyTheme(_p);
-        host.Controls.AddRange(new Control[] { _freeServerCombo, _scanBtn });
-        y += S(32);
+        _host.Controls.Add(locTitle);
+        y += S(22);
 
-        PopulateFreeServerCombo();
+        int gridGap = S(8);
+        int pillW = (innerW - gridGap) / 2;
+        int pillH = S(34);
+        for (int i = 0; i < Regions.Length; i++)
+        {
+            var reg = Regions[i];
+            int col = i % 2;
+            int row = i / 2;
+            var btn = new IconButton
+            {
+                IconType = VectorIcon.Globe,
+                LabelText = reg.Label,
+                Location = new Point(padX + col * (pillW + gridGap), y + row * (pillH + gridGap)),
+                Size = new Size(pillW, pillH),
+                IconSizePx = 13,
+                CornerRadius = 9,
+                Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
+                NormalBg = _p.ElevatedBg,
+                HoverBg = _p.HoverBg,
+                IconColor = _p.TextPrimary,
+                BorderColor = _p.Border
+            };
+            var code = reg.Code;
+            btn.Click += async (_, _) => await SelectRegionQuickAsync(code);
+            _regionBtns[code] = btn;
+            _host.Controls.Add(btn);
+        }
+        y += pillH * 2 + gridGap + S(12);
 
-        (_killSwitchToggle, y) = AddToggleRow(host, "VPN Kill Switch (Tünel düşerse gerçek IP sızmasın)", s.VpnKillSwitch, y, padX, innerW, S, v =>
+        // ── 3. Quick 1-Click Server Switch + Exit IP Row ──────────────────────────
+        int btnGap = S(8);
+        int switchW = S(162);
+        _nextServerBtn = MakeSmallBtn("↻ Hızlı Sunucuya Geç", new Point(padX, y), switchW, S(30), async (_, _) => await RotateOrScanServerAsync());
+        _testIpBtn = MakeSmallBtn("IP Kontrol Et", new Point(padX + switchW + btnGap, y), innerW - switchW - btnGap, S(30), async (_, _) => await RunIpTraceTestAsync());
+        _host.Controls.AddRange(new Control[] { _nextServerBtn, _testIpBtn });
+        y += S(34);
+
+        _ipResultLbl = new Label
+        {
+            Text = "Çıkış IP: Bağlanınca otomatik görünür",
+            Location = new Point(padX, y),
+            Size = new Size(innerW, S(20)),
+            Font = new Font("Segoe UI", 8f),
+            ForeColor = _p.TextMuted,
+            TextAlign = ContentAlignment.MiddleLeft,
+            AutoEllipsis = true,
+            UseMnemonic = false
+        };
+        _host.Controls.Add(_ipResultLbl);
+        y += S(24);
+
+        // ── 4. Collapsible Advanced & Privacy Shield Toggle ───────────────────────
+        _advancedToggleBtn = MakeSmallBtn("⚙ Gelişmiş Ayarlar & Gizlilik Kalkanı ▾", new Point(padX, y), innerW, S(30), (_, _) => ToggleAdvancedDrawer());
+        _host.Controls.Add(_advancedToggleBtn);
+        y += S(38);
+
+        _compactHeight = y + S(4);
+
+        // ── 5. Advanced & Privacy Shield Drawer (Collapsed by default) ────────────
+        _advancedPanel = new Panel
+        {
+            Location = new Point(0, y),
+            Size = new Size(_popupW, S(10)),
+            BackColor = _p.SurfaceBg,
+            Visible = false
+        };
+        int ay = S(4);
+        ay = AddDivider(_advancedPanel, ay, padX, innerW, S);
+
+        // Kill Switch
+        (_killSwitchToggle, ay) = AddToggleRow(_advancedPanel, "Kill Switch (VPN koparsa trafiği kes)", s.VpnKillSwitch, ay, padX, innerW, S, v =>
         {
             _ctx.Settings.VpnKillSwitch = v;
             ApplyLiveAndNotify();
         });
+        ay += S(2);
 
+        // Tunnel Mode
+        int modeLblW = S(96);
+        _advancedPanel.Controls.Add(new Label
+        {
+            Text = "Tünel Modu:",
+            Location = new Point(padX, ay + S(4)),
+            Size = new Size(modeLblW, S(22)),
+            Font = new Font("Segoe UI", 8.25f, FontStyle.Bold),
+            ForeColor = _p.TextSecondary,
+            UseMnemonic = false
+        });
+        int curModeIdx = Math.Max(0, Array.IndexOf(ModeOrder, s.ProxyMode));
+        _modeCombo = MakeCombo(new Point(padX + modeLblW, ay + S(1)), innerW - modeLblW, new[]
+        {
+            "Ücretsiz VPN (Otomatik)",
+            "Cloudflare WARP (:40000)",
+            "Tor Ağı (:9050)",
+            "Özel Proxy / VPN Profili"
+        }, curModeIdx);
+        _advancedPanel.Controls.Add(_modeCombo);
+        ay += S(32);
+
+        // Verified server dropdown + Scan
+        _scanBtn = new ModernButton
+        {
+            Text = "Sunucu Bul",
+            Primary = true,
+            Height = S(27)
+        };
+        _scanBtn.ApplyTheme(_p);
+        _scanBtn.FitWidthToText(96, 18);
+        _scanBtn.Location = new Point(padX + innerW - _scanBtn.Width, ay);
+
+        _freeServerCombo = MakeCombo(new Point(padX, ay + S(1)), innerW - _scanBtn.Width - S(8), Array.Empty<string>(), 0);
+        PopulateFreeServerCombo();
+        _advancedPanel.Controls.AddRange(new Control[] { _freeServerCombo, _scanBtn });
+        ay += S(32);
+
+        // Local WARP/Tor probe
         _tunnelProbeLbl = new Label
         {
             Text = "Yerel tüneller kontrol ediliyor…",
-            Location = new Point(padX, y),
+            Location = new Point(padX, ay),
             Size = new Size(innerW, S(18)),
-            Font = new Font("Segoe UI", 8f),
+            Font = new Font("Segoe UI", 7.75f),
             ForeColor = _p.TextMuted,
             UseMnemonic = false
         };
-        host.Controls.Add(_tunnelProbeLbl);
-        y += S(20);
+        _advancedPanel.Controls.Add(_tunnelProbeLbl);
+        ay += S(22);
 
-        // Saved Custom Profiles row
-        int addW = S(64);
-        int delW = S(44);
-        int profW = innerW - addW - delW - gap * 2;
-        _profileCombo = MakeCombo(new Point(padX, y), profW, Array.Empty<string>(), 0);
-        var addProfBtn = MakeSmallBtn("+ Ekle", new Point(padX + profW + gap, y), addW, S(28), (_, _) => AddVpnProfileInline());
-        var delProfBtn = MakeSmallBtn("Sil", new Point(padX + profW + addW + gap * 2, y), delW, S(28), (_, _) => DeleteActiveVpnProfile());
-        host.Controls.AddRange(new Control[] { _profileCombo, addProfBtn, delProfBtn });
-        y += S(32);
+        // Custom VPN Profiles
+        int btnDelW = S(42);
+        int btnAddW = S(58);
+        int profComboW = innerW - btnAddW - btnDelW - S(10);
+        _profileCombo = MakeCombo(new Point(padX, ay + S(1)), profComboW, Array.Empty<string>(), 0);
+        var addProfBtn = MakeSmallBtn("+ Ekle", new Point(padX + profComboW + S(5), ay), btnAddW, S(26), (_, _) => AddVpnProfileInline());
+        var delProfBtn = MakeSmallBtn("Sil", new Point(padX + profComboW + btnAddW + S(10), ay), btnDelW, S(26), (_, _) => DeleteActiveVpnProfile());
+        _advancedPanel.Controls.AddRange(new Control[] { _profileCombo, addProfBtn, delProfBtn });
+        ay += S(31);
 
         _proxyBox = new RoundedTextBox
         {
-            Location = new Point(padX, y),
-            Size = new Size(innerW, S(30)),
-            PlaceholderText = "Özel adres: socks5://127.0.0.1:1080 veya http://ip:port",
-            Text = s.CustomProxy
+            Location = new Point(padX, ay),
+            Size = new Size(innerW, S(28)),
+            Text = s.CustomProxy,
+            PlaceholderText = "Özel proxy: socks5://127.0.0.1:1080 veya http://host:port"
         };
-        _proxyBox.ApplyTheme(_p, elevated: false);
-        _proxyBox.Inner.Leave += (_, _) =>
-        {
-            var txt = _proxyBox.Text.Trim();
-            if (txt != _ctx.Settings.CustomProxy)
-            {
-                _ctx.Settings.CustomProxy = txt;
-                ApplyLiveAndNotify();
-            }
-        };
+        _proxyBox.ApplyTheme(_p);
         _proxyBox.Inner.KeyDown += (_, e) =>
         {
             if (e.KeyCode == Keys.Enter)
@@ -273,88 +379,62 @@ public sealed class VpnPrivacyPopup : Form
                 ApplyLiveAndNotify();
             }
         };
-        host.Controls.Add(_proxyBox);
-        y += S(35);
-
+        _advancedPanel.Controls.Add(_proxyBox);
+        ay += S(34);
         PopulateProfilesCombo();
-
-        // IP Test Row
-        var testIpBtn = new ModernButton
-        {
-            Text = "IP Test Et",
-            Location = new Point(padX, y),
-            Height = S(28)
-        };
-        testIpBtn.ApplyTheme(_p);
-        testIpBtn.FitWidthToText(92, 20);
-        _ipResultLbl = new Label
-        {
-            Text = "Çıkış IP test edilmedi",
-            Location = new Point(testIpBtn.Right + S(10), y),
-            Size = new Size(Math.Max(S(80), innerW - testIpBtn.Width - S(10)), S(28)),
-            Font = new Font("Segoe UI", 8.25f),
-            ForeColor = _p.TextSecondary,
-            TextAlign = ContentAlignment.MiddleLeft,
-            AutoEllipsis = true,
-            UseMnemonic = false
-        };
-        testIpBtn.Click += async (_, _) => await RunIpTraceTestAsync();
-        host.Controls.AddRange(new Control[] { testIpBtn, _ipResultLbl });
-        y += S(32);
 
         // Quick 1-click Profile Sources
         int resGap = S(6);
         int resW = (innerW - resGap * 2) / 3;
-        var warpLinkBtn = MakeSmallBtn("WARP İndir", new Point(padX, y), resW, S(26), (_, _) => OpenUrlExternalSafe("https://one.one.one.one/"));
-        var torLinkBtn = MakeSmallBtn("Tor İndir", new Point(padX + resW + resGap, y), resW, S(26), (_, _) => OpenUrlExternalSafe("https://www.torproject.org/download/"));
-        var extVpnBtn = MakeSmallBtn("VPN Eklentisi", new Point(padX + (resW + resGap) * 2, y), innerW - (resW + resGap) * 2, S(26), (_, _) => OpenUrlExternalSafe("https://chromewebstore.google.com/search/vpn"));
-        host.Controls.AddRange(new Control[] { warpLinkBtn, torLinkBtn, extVpnBtn });
-        y += S(32);
+        var warpLinkBtn = MakeSmallBtn("WARP İndir", new Point(padX, ay), resW, S(25), (_, _) => OpenUrlExternalSafe("https://one.one.one.one/"));
+        var torLinkBtn = MakeSmallBtn("Tor İndir", new Point(padX + resW + resGap, ay), resW, S(25), (_, _) => OpenUrlExternalSafe("https://www.torproject.org/download/"));
+        var extVpnBtn = MakeSmallBtn("VPN Eklentisi", new Point(padX + (resW + resGap) * 2, ay), innerW - (resW + resGap) * 2, S(25), (_, _) => OpenUrlExternalSafe("https://chromewebstore.google.com/search/vpn"));
+        _advancedPanel.Controls.AddRange(new Control[] { warpLinkBtn, torLinkBtn, extVpnBtn });
+        ay += S(30);
 
-        y = AddDivider(host, y, padX, innerW, S);
+        ay = AddDivider(_advancedPanel, ay, padX, innerW, S);
 
-        // ── Section 2: Instant Privacy Shields ────────────────────────────────────
-        y = AddSectionTitle(host, "2. Anlık Gizlilik Korumaları", y, padX, innerW, S);
-
-        (_, y) = AddToggleRow(host, "Reklam & İzleyici Engelleyici + Kozmetik Gizleme", s.AdBlockEnabled, y, padX, innerW, S, v =>
+        // Privacy Shields
+        ay = AddSectionTitle(_advancedPanel, "Anlık Gizlilik Kalkanları", ay, padX, innerW, S);
+        (_, ay) = AddToggleRow(_advancedPanel, "Reklam & İzleyici Engelleyici", s.AdBlockEnabled, ay, padX, innerW, S, v =>
         {
             _ctx.Settings.AdBlockEnabled = v;
             _ctx.Storage.SaveSettings(_ctx.Settings);
             _onSettingsChanged();
         });
-        (_, y) = AddToggleRow(host, "HTTPS-Only (Otomatik HTTPS Yükseltme)", s.HttpsOnlyMode, y, padX, innerW, S, v =>
+        (_, ay) = AddToggleRow(_advancedPanel, "HTTPS-Only (Otomatik HTTPS)", s.HttpsOnlyMode, ay, padX, innerW, S, v =>
         {
             _ctx.Settings.HttpsOnlyMode = v;
             _ctx.Storage.SaveSettings(_ctx.Settings);
         });
-        (_, y) = AddToggleRow(host, "URL İzleme Temizleyici (utm / fbclid / gclid)", s.StripTrackingParams, y, padX, innerW, S, v =>
+        (_, ay) = AddToggleRow(_advancedPanel, "URL İzleme Temizleyici (utm / fbclid)", s.StripTrackingParams, ay, padX, innerW, S, v =>
         {
             _ctx.Settings.StripTrackingParams = v;
             _ctx.Storage.SaveSettings(_ctx.Settings);
         });
-        (_, y) = AddToggleRow(host, "WebRTC Yerel IP Sızıntı Koruması*", s.WebRtcLeakProtection, y, padX, innerW, S, v =>
+        (_, ay) = AddToggleRow(_advancedPanel, "WebRTC Yerel IP Sızıntı Koruması*", s.WebRtcLeakProtection, ay, padX, innerW, S, v =>
         {
             _ctx.Settings.WebRtcLeakProtection = v;
             _ctx.Storage.SaveSettings(_ctx.Settings);
         });
-        (_, y) = AddToggleRow(host, "Parmak İzi + GPC / DNT Başlıkları", s.FingerprintProtection, y, padX, innerW, S, v =>
+        (_, ay) = AddToggleRow(_advancedPanel, "Parmak İzi + GPC / DNT Başlıkları", s.FingerprintProtection, ay, padX, innerW, S, v =>
         {
             _ctx.Settings.FingerprintProtection = v;
             _ctx.Settings.SendGpcAndDnt = v;
             _ctx.Storage.SaveSettings(_ctx.Settings);
         });
 
-        int dohLblW = S(130);
-        var dohLbl = new Label
+        int dohLblW = S(124);
+        _advancedPanel.Controls.Add(new Label
         {
             Text = "DNS-over-HTTPS*:",
-            Location = new Point(padX, y + S(4)),
-            Size = new Size(dohLblW, S(24)),
-            Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
+            Location = new Point(padX, ay + S(4)),
+            Size = new Size(dohLblW, S(22)),
+            Font = new Font("Segoe UI", 8.25f, FontStyle.Bold),
             ForeColor = _p.TextSecondary,
             UseMnemonic = false
-        };
-        _dohCombo = MakeCombo(new Point(padX + dohLblW, y + S(1)), innerW - dohLblW, new[]
+        });
+        _dohCombo = MakeCombo(new Point(padX + dohLblW, ay + S(1)), innerW - dohLblW, new[]
         {
             "Kapalı (Sistem DNS)",
             "Cloudflare (1.1.1.1)",
@@ -368,27 +448,17 @@ public sealed class VpnPrivacyPopup : Form
             _ctx.Storage.SaveSettings(_ctx.Settings);
             _onSettingsChanged();
         };
-        host.Controls.AddRange(new Control[] { dohLbl, _dohCombo });
-        y += S(34);
+        _advancedPanel.Controls.Add(_dohCombo);
+        ay += S(34);
+
+        _advancedPanel.Height = ay + S(4);
+        _host.Controls.Add(_advancedPanel);
+        _expandedHeight = _compactHeight + _advancedPanel.Height;
 
         WireInteractiveEvents();
+        UpdateRegionPillsUi();
         UpdateHeroCardUi();
-
-        int desiredH = y + S(10);
-        var wa = Screen.FromPoint(anchorBottomLeftScreen).WorkingArea;
-        int maxH = Math.Max(360, wa.Height - 28);
-        bool needsScroll = desiredH > maxH;
-        host.AutoScroll = needsScroll;
-        int finalH = Math.Min(desiredH, maxH);
-        int finalW = popupW + (needsScroll ? SystemInformation.VerticalScrollBarWidth : 0);
-
-        int posX = Math.Clamp(anchorBottomLeftScreen.X, wa.Left + 8, wa.Right - finalW - 8);
-        int posY = anchorBottomLeftScreen.Y + finalH <= wa.Bottom - 6
-            ? anchorBottomLeftScreen.Y
-            : Math.Max(wa.Top + 6, wa.Bottom - finalH - 8);
-
-        Size = new Size(finalW, finalH);
-        Location = new Point(posX, posY);
+        ApplyPopupSizeAndPosition();
 
         Paint += (_, e) =>
         {
@@ -420,8 +490,101 @@ public sealed class VpnPrivacyPopup : Form
                 _outsideClickTimer.Start();
                 _bwTimer.Start();
                 await ProbeLocalTunnelsAsync();
+                if (_ctx.Settings.VpnEnabled && !IsDisposed)
+                    _ = RunIpTraceTestAsync(silent: true);
             };
         }
+    }
+
+    private void ToggleAdvancedDrawer()
+    {
+        _advancedExpanded = !_advancedExpanded;
+        _advancedPanel.Visible = _advancedExpanded;
+        _advancedToggleBtn.LabelText = _advancedExpanded
+            ? "⚙ Gelişmiş Ayarlar & Gizlilik Kalkanı ▴"
+            : "⚙ Gelişmiş Ayarlar & Gizlilik Kalkanı ▾";
+        _advancedToggleBtn.Invalidate();
+        ApplyPopupSizeAndPosition();
+    }
+
+    private void ApplyPopupSizeAndPosition()
+    {
+        int desiredH = _advancedExpanded ? _expandedHeight : _compactHeight;
+        var wa = Screen.FromPoint(_anchorBottomLeftScreen).WorkingArea;
+        int maxH = Math.Max(320, wa.Height - 28);
+        bool needsScroll = desiredH > maxH;
+        _host.AutoScroll = needsScroll;
+        int finalH = Math.Min(desiredH, maxH);
+        int finalW = _popupW + (needsScroll ? SystemInformation.VerticalScrollBarWidth : 0);
+
+        int posX = Math.Clamp(_anchorBottomLeftScreen.X, wa.Left + 8, wa.Right - finalW - 8);
+        int posY = _anchorBottomLeftScreen.Y + finalH <= wa.Bottom - 6
+            ? _anchorBottomLeftScreen.Y
+            : Math.Max(wa.Top + 6, wa.Bottom - finalH - 8);
+
+        Size = new Size(finalW, finalH);
+        Location = new Point(posX, posY);
+        Invalidate();
+    }
+
+    private void UpdateRegionPillsUi()
+    {
+        var active = string.IsNullOrWhiteSpace(_ctx.Settings.VpnPreferredRegion)
+            ? "ALL"
+            : _ctx.Settings.VpnPreferredRegion;
+        foreach (var (code, btn) in _regionBtns)
+        {
+            bool sel = code.Equals(active, StringComparison.OrdinalIgnoreCase);
+            btn.NormalBg = sel ? Color.FromArgb(40, _p.Accent) : _p.ElevatedBg;
+            btn.BorderColor = sel ? _p.Accent : _p.Border;
+            btn.IconColor = sel ? _p.Accent : _p.TextPrimary;
+            btn.Invalidate();
+        }
+    }
+
+    private async Task SelectRegionQuickAsync(string regionCode)
+    {
+        if (IsDisposed) return;
+        _ctx.Settings.VpnPreferredRegion = regionCode;
+        _ctx.Settings.ProxyMode = ProxyMode.FreeCommunity;
+        _ctx.Storage.SaveSettings(_ctx.Settings);
+        UpdateRegionPillsUi();
+
+        // Instant connect if pre-warmed pool already has a fresh relay matching this region
+        bool cacheFresh = _cachedServers.Count > 0 &&
+                          (DateTime.UtcNow - _ctx.CachedFreeVpnServersUtc).TotalMinutes < 5;
+        if (cacheFresh)
+        {
+            var match = _cachedServers.FirstOrDefault(s => ProxyService.MatchesRegion(s.CountryCode, regionCode));
+            if (match is not null)
+            {
+                SelectFreeServer(match, activateVpn: true);
+                _ = RunIpTraceTestAsync(silent: true);
+                return;
+            }
+        }
+
+        _ctx.Settings.VpnEnabled = true;
+        SyncControlsFromSettings();
+        await ScanFreeServersAsync(autoConnectFirst: true);
+    }
+
+    private async Task RotateOrScanServerAsync()
+    {
+        if (IsDisposed) return;
+        bool cacheFresh = _cachedServers.Count > 1 &&
+                          (DateTime.UtcNow - _ctx.CachedFreeVpnServersUtc).TotalMinutes < 5;
+        if (cacheFresh)
+        {
+            int curIdx = _cachedServers.FindIndex(s =>
+                s.ProxyUrl.Equals(_ctx.Settings.ActiveFreeServerUrl, StringComparison.OrdinalIgnoreCase));
+            var next = _cachedServers[(curIdx + 1) % _cachedServers.Count];
+            SelectFreeServer(next, activateVpn: true);
+            _ = RunIpTraceTestAsync(silent: true);
+            return;
+        }
+
+        await ScanFreeServersAsync(autoConnectFirst: true);
     }
 
     private void UpdateBandwidthLabel()
@@ -429,7 +592,7 @@ public sealed class VpnPrivacyPopup : Form
         if (IsDisposed) return;
         var bw = _ctx.VpnRouter.SampleBandwidth();
         string totalStr = FormatBytes(bw.TotalDown + bw.TotalUp);
-        _bwLbl.Text = $"Hız: ↓ {bw.DownKBps:0.0} KB/s   ↑ {bw.UpKBps:0.0} KB/s   (Toplam: {totalStr})";
+        _bwLbl.Text = $"Hız: ↓ {bw.DownKBps:0.0} KB/s   ↑ {bw.UpKBps:0.0} KB/s   •   {totalStr}";
     }
 
     private static string FormatBytes(long bytes)
@@ -463,12 +626,9 @@ public sealed class VpnPrivacyPopup : Form
                     !await ProxyService.CheckLocalPortAsync("127.0.0.1", 40000, 250))
                 {
                     if (IsDisposed) return;
-                    _ctx.Settings.VpnEnabled = false;
+                    // Fall back smoothly to FreeCommunity if user just wants 1-click VPN
+                    _ctx.Settings.ProxyMode = ProxyMode.FreeCommunity;
                     SyncControlsFromSettings();
-                    _heroStatusLbl.ForeColor = _p.Red;
-                    _heroStatusLbl.Text = "WARP (:40000) çalışmıyor — önce WARP'ı açın veya Ücretsiz VPN seçin";
-                    ApplyLiveAndNotify();
-                    return;
                 }
 
                 if (_ctx.Settings.ProxyMode == ProxyMode.Tor &&
@@ -486,40 +646,46 @@ public sealed class VpnPrivacyPopup : Form
 
                 if (_ctx.Settings.ProxyMode == ProxyMode.FreeCommunity)
                 {
-                    var curUrl = _ctx.Settings.ActiveFreeServerUrl;
+                    // Instant connect from pre-warmed pool (0-wait Opera VPN feel!)
                     bool cacheFresh = _cachedServers.Count > 0 &&
-                                      (DateTime.UtcNow - _ctx.CachedFreeVpnServersUtc).TotalMinutes < 4 &&
-                                      _ctx.VpnRouter.HasFailoverRoutes;
-
-                    if (string.IsNullOrWhiteSpace(curUrl))
+                                      (DateTime.UtcNow - _ctx.CachedFreeVpnServersUtc).TotalMinutes < 5;
+                    if (cacheFresh)
                     {
-                        if (cacheFresh)
+                        var preferred = _cachedServers.FirstOrDefault(x =>
+                            ProxyService.MatchesRegion(x.CountryCode, _ctx.Settings.VpnPreferredRegion)) ?? _cachedServers[0];
+                        SelectFreeServer(preferred, activateVpn: true);
+                        _ = RunIpTraceTestAsync(silent: true);
+                        return;
+                    }
+
+                    var curUrl = _ctx.Settings.ActiveFreeServerUrl;
+                    if (!string.IsNullOrWhiteSpace(curUrl))
+                    {
+                        _heroStatusLbl.ForeColor = _p.Accent;
+                        _heroStatusLbl.Text = "Bağlanıyor…";
+                        bool alive = await ProxyService.VerifyRelayMultiSiteAsync(curUrl, 2800);
+                        if (IsDisposed) return;
+                        if (alive && _ctx.VpnRouter.HasFailoverRoutes)
                         {
-                            SelectFreeServer(_cachedServers[0], activateVpn: true);
+                            ApplyLiveAndNotify();
+                            _ = RunIpTraceTestAsync(silent: true);
                             return;
                         }
-                        await ScanFreeServersAsync(autoConnectFirst: true);
-                        return;
                     }
 
-                    // Always verify cached free relay live before routing traffic through it
-                    _heroStatusLbl.ForeColor = _p.Accent;
-                    _heroStatusLbl.Text = "Mevcut VPN sunucusu doğrulanıyor…";
-                    bool alive = await ProxyService.VerifyRelayMultiSiteAsync(curUrl, 3200);
-                    if (IsDisposed) return;
-
-                    if (!alive || !_ctx.VpnRouter.HasFailoverRoutes)
-                    {
-                        await ScanFreeServersAsync(autoConnectFirst: !alive);
-                        if (IsDisposed) return;
-                        if (alive)
-                            ApplyLiveAndNotify();
-                        return;
-                    }
+                    await ScanFreeServersAsync(autoConnectFirst: true);
+                    return;
                 }
+            }
+            else
+            {
+                _ipResultLbl.ForeColor = _p.TextMuted;
+                _ipResultLbl.Text = "Çıkış IP: VPN kapalı (Doğrudan bağlantı)";
             }
 
             ApplyLiveAndNotify();
+            if (enable)
+                _ = RunIpTraceTestAsync(silent: true);
         };
 
         _modeCombo.SelectedIndexChanged += async (_, _) =>
@@ -532,15 +698,16 @@ public sealed class VpnPrivacyPopup : Form
             if (chosen == ProxyMode.FreeCommunity)
             {
                 bool cacheFresh = _cachedServers.Count > 0 &&
-                                  (DateTime.UtcNow - _ctx.CachedFreeVpnServersUtc).TotalMinutes < 4;
-                if (string.IsNullOrWhiteSpace(_ctx.Settings.ActiveFreeServerUrl) || !cacheFresh)
+                                  (DateTime.UtcNow - _ctx.CachedFreeVpnServersUtc).TotalMinutes < 5;
+                if (cacheFresh)
                 {
-                    _ctx.Settings.VpnEnabled = true;
-                    SyncControlsFromSettings();
-                    await ScanFreeServersAsync(autoConnectFirst: true);
+                    SelectFreeServer(_cachedServers[0], activateVpn: true);
                     return;
                 }
                 _ctx.Settings.VpnEnabled = true;
+                SyncControlsFromSettings();
+                await ScanFreeServersAsync(autoConnectFirst: true);
+                return;
             }
             else if (chosen == ProxyMode.CloudflareWarp)
             {
@@ -552,7 +719,7 @@ public sealed class VpnPrivacyPopup : Form
                 if (!ok)
                 {
                     _heroStatusLbl.ForeColor = _p.Red;
-                    _heroStatusLbl.Text = "WARP (:40000) çalışmıyor — önce WARP'ı açın veya Ücretsiz VPN seçin";
+                    _heroStatusLbl.Text = "WARP (:40000) çalışmıyor — önce WARP'ı açın";
                 }
                 return;
             }
@@ -567,7 +734,7 @@ public sealed class VpnPrivacyPopup : Form
                 if (!ok)
                 {
                     _heroStatusLbl.ForeColor = _p.Red;
-                    _heroStatusLbl.Text = "Tor (:9050) çalışmıyor — önce Tor'u açın veya Ücretsiz VPN seçin";
+                    _heroStatusLbl.Text = "Tor (:9050) çalışmıyor — önce Tor'u açın";
                 }
                 return;
             }
@@ -580,15 +747,6 @@ public sealed class VpnPrivacyPopup : Form
             ApplyLiveAndNotify();
         };
 
-        _regionCombo.SelectedIndexChanged += async (_, _) =>
-        {
-            if (_syncingUi) return;
-            int idx = Math.Clamp(_regionCombo.SelectedIndex, 0, Regions.Length - 1);
-            _ctx.Settings.VpnPreferredRegion = Regions[idx].Code;
-            _ctx.Storage.SaveSettings(_ctx.Settings);
-            await ScanFreeServersAsync(autoConnectFirst: _ctx.Settings.VpnEnabled);
-        };
-
         _freeServerCombo.SelectedIndexChanged += (_, _) =>
         {
             if (_syncingUi) return;
@@ -596,6 +754,7 @@ public sealed class VpnPrivacyPopup : Form
             if (idx > 0 && idx - 1 < _cachedServers.Count)
             {
                 SelectFreeServer(_cachedServers[idx - 1], activateVpn: true);
+                _ = RunIpTraceTestAsync(silent: true);
             }
         };
 
@@ -634,6 +793,12 @@ public sealed class VpnPrivacyPopup : Form
         if (activateVpn)
             _ctx.Settings.VpnEnabled = true;
 
+        if (!string.IsNullOrWhiteSpace(srv.ExitIp))
+        {
+            _ipResultLbl.ForeColor = _p.Green;
+            _ipResultLbl.Text = $"Çıkış IP: {srv.ExitIp} ({srv.CountryName})";
+        }
+
         SyncControlsFromSettings();
         ApplyLiveAndNotify();
     }
@@ -642,9 +807,10 @@ public sealed class VpnPrivacyPopup : Form
     {
         if (IsDisposed) return;
         _scanBtn.Enabled = false;
+        _nextServerBtn.Enabled = false;
         _scanBtn.Text = "Taranıyor…";
         _heroStatusLbl.ForeColor = _p.Accent;
-        _heroStatusLbl.Text = $"({_ctx.Settings.VpnPreferredRegion}) canlı sunucular çoklu sitede doğrulanıyor…";
+        _heroStatusLbl.Text = "En hızlı ücretsiz sunucular bulunuyor…";
 
         try
         {
@@ -672,7 +838,7 @@ public sealed class VpnPrivacyPopup : Form
                     ApplyLiveAndNotify();
                 }
                 _heroStatusLbl.ForeColor = _p.Red;
-                _heroStatusLbl.Text = "Çalışan ücretsiz sunucu bulunamadı — VPN kapatıldı (WARP / Tor önerilir)";
+                _heroStatusLbl.Text = "Şu an uygun sunucu bulunamadı — tekrar deneyin";
             }
         }
         finally
@@ -680,6 +846,7 @@ public sealed class VpnPrivacyPopup : Form
             if (!IsDisposed)
             {
                 _scanBtn.Enabled = true;
+                _nextServerBtn.Enabled = true;
                 _scanBtn.Text = "Sunucu Bul";
             }
         }
@@ -707,6 +874,7 @@ public sealed class VpnPrivacyPopup : Form
             if (_proxyBox.Text != s.CustomProxy)
                 _proxyBox.Text = s.CustomProxy;
             PopulateFreeServerCombo();
+            UpdateRegionPillsUi();
             UpdateHeroCardUi();
         }
         finally
@@ -726,14 +894,14 @@ public sealed class VpnPrivacyPopup : Form
         if (!s.VpnEnabled)
         {
             _heroStatusLbl.ForeColor = _p.TextMuted;
-            _heroStatusLbl.Text = "Kapalı • Doğrudan bağlantı (açmak için sağdaki düğmeye dokun)";
+            _heroStatusLbl.Text = "Kapalı • Tek tıkla ücretsiz bağlan";
             return;
         }
 
         if (_ctx.VpnRouter.IsKillSwitchBlocking)
         {
             _heroStatusLbl.ForeColor = _p.Red;
-            _heroStatusLbl.Text = "KİLİT AÇIK (Kill Switch) • Trafik gerçek IP sızmasın diye kesildi";
+            _heroStatusLbl.Text = "Kill Switch Aktif • Trafik korunuyor";
             return;
         }
 
@@ -742,23 +910,34 @@ public sealed class VpnPrivacyPopup : Form
         {
             ProxyMode.FreeCommunity when !string.IsNullOrEmpty(s.ActiveFreeServerLabel)
                 => $"BAĞLI • {s.ActiveFreeServerLabel}",
-            ProxyMode.FreeCommunity => "BAĞLI • Sunucu seçiliyor…",
-            ProxyMode.CloudflareWarp => "BAĞLI • Cloudflare WARP (:40000)",
+            ProxyMode.FreeCommunity => "BAĞLI • Sunucu hazırlanıyor…",
+            ProxyMode.CloudflareWarp => "BAĞLI • Cloudflare WARP (Sınırsız)",
             ProxyMode.Tor => "BAĞLI • Tor Ağı (:9050)",
             ProxyMode.Custom => $"BAĞLI • {ProxyService.GetActiveVpnProfile(s)?.Name ?? (string.IsNullOrEmpty(s.CustomProxy) ? "Özel Profil" : s.CustomProxy)}",
             _ => "BAĞLI"
         };
     }
 
-    private async Task RunIpTraceTestAsync()
+    private async Task RunIpTraceTestAsync(bool silent = false)
     {
         _ctx.VpnRouter.ApplySettings(_ctx.Settings);
-        _ipResultLbl.Text = "Test ediliyor…";
-        _ipResultLbl.ForeColor = _p.Accent;
+        if (!silent)
+        {
+            _ipResultLbl.Text = "Çıkış IP kontrol ediliyor…";
+            _ipResultLbl.ForeColor = _p.Accent;
+        }
         var res = await ProxyService.FetchTraceAsync(_ctx.Settings, _ctx.VpnRouter.ListenPort);
         if (IsDisposed) return;
-        _ipResultLbl.ForeColor = res.Success ? _p.Green : _p.Red;
-        _ipResultLbl.Text = res.Success ? $"{res.Ip} ({res.Location}) • {res.TunnelLabel}" : "Tünel yanıt vermedi";
+        if (res.Success)
+        {
+            _ipResultLbl.ForeColor = _p.Green;
+            _ipResultLbl.Text = $"Çıkış IP: {res.Ip} ({ProxyService.MapCountryNameTr(res.Location)}) • {res.TunnelLabel}";
+        }
+        else if (!silent)
+        {
+            _ipResultLbl.ForeColor = _p.Red;
+            _ipResultLbl.Text = "Tünel yanıt vermedi — 'Hızlı Sunucuya Geç' deneyin";
+        }
     }
 
     private void OpenUrlExternalSafe(string url)
@@ -786,7 +965,7 @@ public sealed class VpnPrivacyPopup : Form
                 return;
             }
 
-            _freeServerCombo.Items.Add($"— Doğrulanmış {_cachedServers.Count} Sunucu —");
+            _freeServerCombo.Items.Add($"— Hazır {_cachedServers.Count} Hızlı Sunucu —");
             int sel = 0;
             for (int i = 0; i < _cachedServers.Count; i++)
             {
@@ -819,11 +998,12 @@ public sealed class VpnPrivacyPopup : Form
         _heroCard.BorderColor = _p.Green;
         _heroStatusLbl.ForeColor = _p.Green;
         _heroStatusLbl.Text = "BAĞLI • DE — Almanya (84 ms) • SOCKS5";
-        _bwLbl.Text = "Hız: ↓ 412.5 KB/s   ↑ 38.2 KB/s   (Toplam: 14.8 MB)";
+        _bwLbl.Text = "Hız: ↓ 412.5 KB/s   ↑ 38.2 KB/s   •   14.8 MB";
         _tunnelProbeLbl.Text = "WARP: Açık (:40000)   •   Tor: Kapalı";
         _tunnelProbeLbl.ForeColor = _p.Green;
-        _ipResultLbl.Text = "198.51.100.10 (DE) • Ücretsiz VPN (DE)";
+        _ipResultLbl.Text = "Çıkış IP: 198.51.100.10 (Almanya) • Ücretsiz VPN (DE)";
         _ipResultLbl.ForeColor = _p.Green;
+        UpdateRegionPillsUi();
         _syncingUi = false;
     }
 
@@ -945,12 +1125,12 @@ public sealed class VpnPrivacyPopup : Form
         {
             Text = text,
             Location = new Point(padX, y),
-            Size = new Size(width, S(19)),
-            Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
+            Size = new Size(width, S(18)),
+            Font = new Font("Segoe UI", 8.25f, FontStyle.Bold),
             ForeColor = _p.Accent,
             UseMnemonic = false
         });
-        return y + S(21);
+        return y + S(20);
     }
 
     private int AddDivider(Panel host, int y, int padX, int width, Func<int, int> S)
@@ -1034,7 +1214,7 @@ public sealed class VpnPrivacyPopup : Form
             LabelText = text,
             Location = loc,
             Size = new Size(width, height),
-            CornerRadius = 6,
+            CornerRadius = 7,
             Font = new Font("Segoe UI", 8f, FontStyle.Bold),
             NormalBg = _p.ElevatedBg,
             HoverBg = _p.HoverBg,
