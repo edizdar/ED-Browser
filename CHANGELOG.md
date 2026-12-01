@@ -2,6 +2,23 @@
 
 ---
 
+## v5.0.4 — Kategorize Açılır `⋮` Uygulama Menüsü & Kararlı Çok Kaynaklı VPN Tünel Motoru
+- 🗂️ **Kategorize & Açılır Alt Menülü `⋮` Uygulama Menüsü (`UI/AppMenuPopup.cs`):**
+  - 34 satırlık uzun dikey menü yerine, kaydırma gerektirmeyen **15 kompakt ana satır + 5 düzenli açılır alt menü (`▸`)** mimarisine geçildi:
+    - **Yer İmleri ve Listeler ▸** (`Yer İmleri Yöneticisi`, `Yer İmi Çubuğunu Göster/Gizle`, `Yer İmleri Yan Paneli`, `İçe Aktar`)
+    - **Sekme ve Görünüm ▸** (`Kapalı Sekmeyi Yeniden Aç`, `Sabitle`, `Sesi Kapat/Aç`, `Çoğalt`, `Sol Kenar Çubuğu`, `Dikey Sekmeler`, `Bölünmüş Ekran`, `Tam Ekran`)
+    - **Sayfa ve Çeviri ▸** (`Sayfayı Türkçeye Çevir / Orijinale Dön`, `Okuyucu Modu`, `Sayfada Ara`, `Farklı Kaydet`, `Yazdır`, `PDF Olarak Kaydet`, `Ekran Görüntüsü Al`)
+    - **Gizlilik ve Güvenlik ▸** (`VPN & Gizlilik Kalkanı`, `Şifre Yöneticisi`, `Tarama Verilerini Temizle`, `Kullanıcı Profilleri`)
+    - **Diğer Araçlar ▸** (`RAM Optimize Et`, `Görev Yöneticisi`, `Sayfa Kaynağını Görüntüle`, `Geliştirici Araçları`)
+  - Alt menüler fare üzerine gelindiğinde (`95 ms`) veya tıklandığında sol yana pürüzsüz açılır; `Esc` önce alt menüyü kapatır ve odak/dışarı tıklama koruması ana + alt menüyü birlikte yönetir.
+- 🛡️ **VPN Tünel & Proxy Kararlılık Düzeltmeleri (`Services/LocalVpnRouterService.cs`, `Services/ProxyService.cs`, `UI/VpnPrivacyPopup.cs`, `UI/MainForm.cs`):**
+  - **Ölü Önbellek Koruması:** VPN açıldığında önceki oturumdan kalan ölü/zaman aşımına uğramış sunucuya körü körüne bağlanmak yerine sunucu anında canlı doğrulanır; yanıt vermiyorsa veya yedek havuz boşsa otomatik yeni sunucular taranır.
+  - **4 Canlı Kaynak + 3 Siteli Gerçek HTTPS/TLS Doğrulaması:** ProxyScrape, GeoNode ve güncel GitHub HTTP/SOCKS5 listelerinden çekilen röleler yalnızca Google/Cloudflare ile değil, genel web TLS testiyle (`google.com/generate_204` + `example.com` + `cloudflare.com/cdn-cgi/trace`) doğrulanır.
+  - **TCP Half-Close & 0-Bayt Düşüş Failover Düzeltmesi:** `PumpBidirectionalAsync` içindeki erken iptal hatası `SocketShutdown.Send` + drain süresiyle düzeltildi; `CONNECT` sonrası TLS yanıtı vermeden kopan röleler otomatik tespit edilip bir sonraki sağlam yedek sunucuya geçirilir, havuz tükendiğinde arka planda otomatik yenilenir (`VPN ⟳`).
+  - **Çalışmayan WARP / Tor Port Koruması:** Bilgisayarda WARP (`:40000`) veya Tor (`:9050/:9150`) çalışmıyorken bu modlar seçilirse tüm web trafiğini kesmek yerine açık uyarı gösterilir ve tarayıcı erişimi korunur.
+
+---
+
 ## v5.0.3 — Chrome Tarzı Yerinde Çeviri, Yenilenen Sağ Tık Menüsü, Tema Uyumlu Araç İpuçları & Mağaza İçi Tek Tık Kurulum
 - 🌐 **Chrome Tarzı Yerinde Sayfa & Seçim Çevirisi (`Services/TranslationService.cs`, `UI/MainForm.cs`):**
   - Adres çubuğunun sağındaki yeni **`A文` Çevir** simgesinden (`Sol tık`: Türkçe, `Sağ tık`: dil listesi) veya sayfa sağ tık menüsünden (`Türkçe Diline Çevir` / `Başka Dile Çevir` — 9 dil) sayfayı tasarımını bozmadan yerinde çevirme; üst çubuktan tek tıkla **`Orijinali Göster`** veya **`Dil Değiştir`**.

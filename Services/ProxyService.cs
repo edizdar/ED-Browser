@@ -302,7 +302,7 @@ public static partial class ProxyService
 
     private sealed record CandidateRelay(string ProxyUrl, string Protocol, string CountryCode, string FallbackCountry);
 
-    public static async Task<bool> VerifyRelayMultiSiteAsync(string proxyUrl, int timeoutMs = 4000, CancellationToken ct = default)
+    public static async Task<bool> VerifyRelayMultiSiteAsync(string proxyUrl, int timeoutMs = 4500, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(proxyUrl)) return false;
         try
@@ -316,8 +316,13 @@ public static partial class ProxyService
                 ConnectTimeout = TimeSpan.FromMilliseconds(Math.Min(2800, timeoutMs))
             };
             using var client = new HttpClient(handler) { Timeout = TimeSpan.FromMilliseconds(timeoutMs) };
-            using var resp = await client.GetAsync("https://www.google.com/generate_204", cts.Token).ConfigureAwait(false);
-            return (int)resp.StatusCode is 204 or 200;
+            using var gResp = await client.GetAsync("https://www.google.com/generate_204", cts.Token).ConfigureAwait(false);
+            if ((int)gResp.StatusCode is not (204 or 200))
+                return false;
+
+            using var webReq = new HttpRequestMessage(HttpMethod.Head, "https://example.com/");
+            using var webResp = await client.SendAsync(webReq, HttpCompletionOption.ResponseHeadersRead, cts.Token).ConfigureAwait(false);
+            return (int)webResp.StatusCode is >= 200 and < 400;
         }
         catch
         {
@@ -352,21 +357,25 @@ public static partial class ProxyService
     public static async Task<List<FreeVpnServer>> DiscoverVerifiedFreeRelaysAsync(int maxVerified, string regionFilter, CancellationToken ct = default)
     {
         var candidates = new Dictionary<string, CandidateRelay>(StringComparer.OrdinalIgnoreCase);
-        using var fetchHttp = new HttpClient { Timeout = TimeSpan.FromSeconds(7) };
+        using var fetchHttp = new HttpClient { Timeout = TimeSpan.FromSeconds(6) };
         fetchHttp.DefaultRequestHeaders.UserAgent.ParseAdd("EDBrowser/5.0");
 
         var tProxyScrape = FetchProxyScrapeCandidatesAsync(fetchHttp, ct);
         var tGeoNode = FetchGeoNodeCandidatesAsync(fetchHttp, ct);
-        await Task.WhenAll(tProxyScrape, tGeoNode).ConfigureAwait(false);
+        var tGhHttp = FetchPlainTextProxyListAsync(fetchHttp, "https://raw.githubusercontent.com/TheSpeedX/PROXY-List/master/http.txt", "http", 65, ct);
+        var tGhSocks = FetchPlainTextProxyListAsync(fetchHttp, "https://raw.githubusercontent.com/TheSpeedX/PROXY-List/master/socks5.txt", "socks5", 65, ct);
+        await Task.WhenAll(tProxyScrape, tGeoNode, tGhHttp, tGhSocks).ConfigureAwait(false);
 
-        // Interleave HTTP and SOCKS5 so broken/restricted SOCKS5 nodes don't starve working HTTP relays
-        var ps = tProxyScrape.Result;
-        var gn = tGeoNode.Result;
-        int maxCount = Math.Max(ps.Count, gn.Count);
+        // Interleave all 4 sources so HTTP & SOCKS5 relays from fresh feeds are balanced
+        var sources = new[] { tProxyScrape.Result, tGeoNode.Result, tGhHttp.Result, tGhSocks.Result };
+        int maxCount = sources.Max(s => s.Count);
         for (int i = 0; i < maxCount; i++)
         {
-            if (i < ps.Count) candidates.TryAdd(ps[i].ProxyUrl, ps[i]);
-            if (i < gn.Count) candidates.TryAdd(gn[i].ProxyUrl, gn[i]);
+            foreach (var src in sources)
+            {
+                if (i < src.Count)
+                    candidates.TryAdd(src[i].ProxyUrl, src[i]);
+            }
         }
 
         if (candidates.Count == 0)
@@ -376,11 +385,11 @@ public static partial class ProxyService
         var ordered = (hasRegion
             ? candidates.Values
                 .OrderByDescending(c => MatchesRegion(c.CountryCode, regionFilter))
-                .Take(64)
-            : candidates.Values.Take(60)).ToList();
+                .Take(120)
+            : candidates.Values.Take(120)).ToList();
 
         var verified = new ConcurrentBag<FreeVpnServer>();
-        using var sem = new SemaphoreSlim(16, 16);
+        using var sem = new SemaphoreSlim(28, 28);
         using var verifyCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
 
         var tasks = ordered.Select(async cand =>
@@ -399,22 +408,30 @@ public static partial class ProxyService
             {
                 if (verifyCts.IsCancellationRequested) return;
                 using var perProbeCts = CancellationTokenSource.CreateLinkedTokenSource(verifyCts.Token);
-                perProbeCts.CancelAfter(TimeSpan.FromMilliseconds(4200));
+                perProbeCts.CancelAfter(TimeSpan.FromMilliseconds(5200));
 
                 using var handler = new SocketsHttpHandler
                 {
                     Proxy = new WebProxy(cand.ProxyUrl),
                     UseProxy = true,
-                    ConnectTimeout = TimeSpan.FromMilliseconds(2600)
+                    ConnectTimeout = TimeSpan.FromMilliseconds(2400)
                 };
-                using var client = new HttpClient(handler) { Timeout = TimeSpan.FromMilliseconds(4000) };
+                using var client = new HttpClient(handler) { Timeout = TimeSpan.FromMilliseconds(4800) };
 
+                // 1. Fast HTTPS CONNECT + TLS check on Google
                 var sw = Stopwatch.StartNew();
                 using var gResp = await client.GetAsync("https://www.google.com/generate_204", perProbeCts.Token).ConfigureAwait(false);
                 if ((int)gResp.StatusCode is not (204 or 200))
                     return;
                 long googleMs = sw.ElapsedMilliseconds;
 
+                // 2. General-web HTTPS TLS check (filters proxies that block normal sites or fail TLS)
+                using var webReq = new HttpRequestMessage(HttpMethod.Head, "https://example.com/");
+                using var webResp = await client.SendAsync(webReq, HttpCompletionOption.ResponseHeadersRead, perProbeCts.Token).ConfigureAwait(false);
+                if ((int)webResp.StatusCode is < 200 or >= 400)
+                    return;
+
+                // 3. Exit IP & Country resolution via Cloudflare trace
                 var trace = await client.GetStringAsync("https://cloudflare.com/cdn-cgi/trace", perProbeCts.Token).ConfigureAwait(false);
                 var ip = IpRegex().Match(trace).Groups[1].Value.Trim();
                 var loc = LocRegex().Match(trace).Groups[1].Value.Trim();
@@ -455,6 +472,28 @@ public static partial class ProxyService
                 return matching;
         }
         return all.Take(maxVerified).ToList();
+    }
+
+    private static async Task<List<CandidateRelay>> FetchPlainTextProxyListAsync(HttpClient http, string url, string protocol, int limit, CancellationToken ct)
+    {
+        var list = new List<CandidateRelay>();
+        try
+        {
+            var raw = await http.GetStringAsync(url, ct).ConfigureAwait(false);
+            foreach (var line in raw.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+            {
+                var trimmed = line.Trim();
+                int colon = trimmed.LastIndexOf(':');
+                if (colon <= 0 || colon >= trimmed.Length - 1) continue;
+                var host = trimmed[..colon].Trim();
+                if (!int.TryParse(trimmed[(colon + 1)..].Trim(), out int port) || port <= 0 || port > 65535) continue;
+                if (!IPAddress.TryParse(host, out _)) continue;
+                list.Add(new CandidateRelay($"{protocol}://{host}:{port}", protocol, "", ""));
+                if (list.Count >= limit) break;
+            }
+        }
+        catch { }
+        return list;
     }
 
     private static async Task<List<CandidateRelay>> FetchProxyScrapeCandidatesAsync(HttpClient http, CancellationToken ct)

@@ -459,16 +459,63 @@ public sealed class VpnPrivacyPopup : Form
                     SyncControlsFromSettings();
                 }
 
-                if (_ctx.Settings.ProxyMode == ProxyMode.FreeCommunity &&
-                    string.IsNullOrWhiteSpace(_ctx.Settings.ActiveFreeServerUrl))
+                if (_ctx.Settings.ProxyMode == ProxyMode.CloudflareWarp &&
+                    !await ProxyService.CheckLocalPortAsync("127.0.0.1", 40000, 250))
                 {
-                    if (_cachedServers.Count > 0)
+                    if (IsDisposed) return;
+                    _ctx.Settings.VpnEnabled = false;
+                    SyncControlsFromSettings();
+                    _heroStatusLbl.ForeColor = _p.Red;
+                    _heroStatusLbl.Text = "WARP (:40000) çalışmıyor — önce WARP'ı açın veya Ücretsiz VPN seçin";
+                    ApplyLiveAndNotify();
+                    return;
+                }
+
+                if (_ctx.Settings.ProxyMode == ProxyMode.Tor &&
+                    !await ProxyService.CheckLocalPortAsync("127.0.0.1", 9050, 250) &&
+                    !await ProxyService.CheckLocalPortAsync("127.0.0.1", 9150, 250))
+                {
+                    if (IsDisposed) return;
+                    _ctx.Settings.VpnEnabled = false;
+                    SyncControlsFromSettings();
+                    _heroStatusLbl.ForeColor = _p.Red;
+                    _heroStatusLbl.Text = "Tor (:9050) çalışmıyor — önce Tor'u açın veya Ücretsiz VPN seçin";
+                    ApplyLiveAndNotify();
+                    return;
+                }
+
+                if (_ctx.Settings.ProxyMode == ProxyMode.FreeCommunity)
+                {
+                    var curUrl = _ctx.Settings.ActiveFreeServerUrl;
+                    bool cacheFresh = _cachedServers.Count > 0 &&
+                                      (DateTime.UtcNow - _ctx.CachedFreeVpnServersUtc).TotalMinutes < 4 &&
+                                      _ctx.VpnRouter.HasFailoverRoutes;
+
+                    if (string.IsNullOrWhiteSpace(curUrl))
                     {
-                        SelectFreeServer(_cachedServers[0], activateVpn: true);
+                        if (cacheFresh)
+                        {
+                            SelectFreeServer(_cachedServers[0], activateVpn: true);
+                            return;
+                        }
+                        await ScanFreeServersAsync(autoConnectFirst: true);
                         return;
                     }
-                    await ScanFreeServersAsync(autoConnectFirst: true);
-                    return;
+
+                    // Always verify cached free relay live before routing traffic through it
+                    _heroStatusLbl.ForeColor = _p.Accent;
+                    _heroStatusLbl.Text = "Mevcut VPN sunucusu doğrulanıyor…";
+                    bool alive = await ProxyService.VerifyRelayMultiSiteAsync(curUrl, 3200);
+                    if (IsDisposed) return;
+
+                    if (!alive || !_ctx.VpnRouter.HasFailoverRoutes)
+                    {
+                        await ScanFreeServersAsync(autoConnectFirst: !alive);
+                        if (IsDisposed) return;
+                        if (alive)
+                            ApplyLiveAndNotify();
+                        return;
+                    }
                 }
             }
 
@@ -482,21 +529,49 @@ public sealed class VpnPrivacyPopup : Form
             var chosen = ModeOrder[idx];
             _ctx.Settings.ProxyMode = chosen;
 
-            if (chosen == ProxyMode.FreeCommunity && string.IsNullOrWhiteSpace(_ctx.Settings.ActiveFreeServerUrl))
+            if (chosen == ProxyMode.FreeCommunity)
             {
-                _ctx.Settings.VpnEnabled = true;
-                SyncControlsFromSettings();
-                if (_cachedServers.Count > 0)
+                bool cacheFresh = _cachedServers.Count > 0 &&
+                                  (DateTime.UtcNow - _ctx.CachedFreeVpnServersUtc).TotalMinutes < 4;
+                if (string.IsNullOrWhiteSpace(_ctx.Settings.ActiveFreeServerUrl) || !cacheFresh)
                 {
-                    SelectFreeServer(_cachedServers[0], activateVpn: true);
+                    _ctx.Settings.VpnEnabled = true;
+                    SyncControlsFromSettings();
+                    await ScanFreeServersAsync(autoConnectFirst: true);
                     return;
                 }
-                await ScanFreeServersAsync(autoConnectFirst: true);
+                _ctx.Settings.VpnEnabled = true;
+            }
+            else if (chosen == ProxyMode.CloudflareWarp)
+            {
+                bool ok = await ProxyService.CheckLocalPortAsync("127.0.0.1", 40000, 250);
+                if (IsDisposed) return;
+                _ctx.Settings.VpnEnabled = ok;
+                SyncControlsFromSettings();
+                ApplyLiveAndNotify();
+                if (!ok)
+                {
+                    _heroStatusLbl.ForeColor = _p.Red;
+                    _heroStatusLbl.Text = "WARP (:40000) çalışmıyor — önce WARP'ı açın veya Ücretsiz VPN seçin";
+                }
                 return;
             }
-
-            if (chosen is ProxyMode.CloudflareWarp or ProxyMode.Tor ||
-                (chosen == ProxyMode.Custom && !string.IsNullOrWhiteSpace(_proxyBox.Text)))
+            else if (chosen == ProxyMode.Tor)
+            {
+                bool ok = await ProxyService.CheckLocalPortAsync("127.0.0.1", 9050, 250) ||
+                          await ProxyService.CheckLocalPortAsync("127.0.0.1", 9150, 250);
+                if (IsDisposed) return;
+                _ctx.Settings.VpnEnabled = ok;
+                SyncControlsFromSettings();
+                ApplyLiveAndNotify();
+                if (!ok)
+                {
+                    _heroStatusLbl.ForeColor = _p.Red;
+                    _heroStatusLbl.Text = "Tor (:9050) çalışmıyor — önce Tor'u açın veya Ücretsiz VPN seçin";
+                }
+                return;
+            }
+            else if (chosen == ProxyMode.Custom && !string.IsNullOrWhiteSpace(_proxyBox.Text))
             {
                 _ctx.Settings.VpnEnabled = true;
             }
@@ -579,6 +654,8 @@ public sealed class VpnPrivacyPopup : Form
             if (found.Count > 0)
             {
                 _cachedServers = found;
+                _ctx.CachedFreeVpnServers = found;
+                _ctx.CachedFreeVpnServersUtc = DateTime.UtcNow;
                 _ctx.VpnRouter.SetFreeFailoverPool(found);
                 PopulateFreeServerCombo();
                 if (autoConnectFirst)
@@ -588,8 +665,14 @@ public sealed class VpnPrivacyPopup : Form
             }
             else
             {
+                if (autoConnectFirst && !_ctx.Settings.VpnKillSwitch)
+                {
+                    _ctx.Settings.VpnEnabled = false;
+                    SyncControlsFromSettings();
+                    ApplyLiveAndNotify();
+                }
                 _heroStatusLbl.ForeColor = _p.Red;
-                _heroStatusLbl.Text = "Tüm sitelere açılan sunucu bulunamadı (WARP / Tor önerilir)";
+                _heroStatusLbl.Text = "Çalışan ücretsiz sunucu bulunamadı — VPN kapatıldı (WARP / Tor önerilir)";
             }
         }
         finally

@@ -1012,6 +1012,7 @@ public sealed class MainForm : Form
         _memoryTimer.Start();
 
         _ctx.VpnRouter.FailoverServerPromoted += OnVpnFailoverPromoted;
+        _ctx.VpnRouter.PoolExhausted += OnVpnPoolExhausted;
 
         Shown += async (_, _) =>
         {
@@ -1149,6 +1150,7 @@ public sealed class MainForm : Form
         IsActiveTabMuted = _activeTab?.IsMuted ?? false,
         CanReopenClosedTab = _closedTabUrls.Count > 0,
         HasNavigatedTab = _activeTab?.HasNavigated ?? false,
+        IsPageTranslated = _activeTab?.IsTranslated ?? false,
         ZoomPercent = (int)Math.Round((_activeTab?.ZoomFactor ?? 1.0) * 100),
         IsFullscreen = _isFullscreen,
         NewTab = () => _ = AddTabAsync(),
@@ -1165,6 +1167,12 @@ public sealed class MainForm : Form
         ToggleVerticalTabs = ToggleVerticalTabs,
         ToggleSplitView = () => _ = ToggleSplitViewAsync(),
         ToggleReaderMode = () => { if (_activeTab is not null) _ = _activeTab.ToggleReaderModeAsync(); },
+        TranslatePage = () =>
+        {
+            if (_activeTab is null) return;
+            if (_activeTab.IsTranslated) _ = RestoreActiveTabTranslationAsync();
+            else _ = TranslateActiveTabAsync("tr");
+        },
         OpenTaskManager = OpenTaskManager,
         OpenProfiles = ShowProfileMenu,
         OpenHistory = () => _sidePanel.Toggle("hist"),
@@ -2816,17 +2824,54 @@ public sealed class MainForm : Form
         catch { }
     }
 
-    private async Task EnsureHealthyFreeServerOnStartupAsync()
+    private readonly SemaphoreSlim _vpnRefreshLock = new(1, 1);
+
+    private void OnVpnPoolExhausted()
     {
+        if (IsDisposed || !IsHandleCreated) return;
+        if (!_ctx.Settings.VpnEnabled || _ctx.Settings.ProxyMode != ProxyMode.FreeCommunity) return;
+        _ = EnsureHealthyFreeServerOnStartupAsync(forceRescan: true);
+    }
+
+    private async Task EnsureHealthyFreeServerOnStartupAsync(bool forceRescan = false)
+    {
+        if (!await _vpnRefreshLock.WaitAsync(0)) return;
         try
         {
             var curUrl = _ctx.Settings.ActiveFreeServerUrl;
-            bool ok = !string.IsNullOrWhiteSpace(curUrl) && await ProxyService.VerifyRelayMultiSiteAsync(curUrl, 3500);
+            bool ok = !forceRescan && !string.IsNullOrWhiteSpace(curUrl) && await ProxyService.VerifyRelayMultiSiteAsync(curUrl, 3500);
             if (!ok || !_ctx.VpnRouter.HasFailoverRoutes)
             {
-                var found = await ProxyService.DiscoverVerifiedFreeRelaysAsync(8, _ctx.Settings.VpnPreferredRegion);
-                if (IsDisposed || found.Count == 0) return;
+                if (!IsDisposed && IsHandleCreated)
+                {
+                    try { BeginInvoke(() => { if (!IsDisposed) { _vpnBtn.LabelText = "VPN ⟳"; _vpnBtn.Invalidate(); } }); } catch { }
+                }
 
+                var found = await ProxyService.DiscoverVerifiedFreeRelaysAsync(8, _ctx.Settings.VpnPreferredRegion);
+                if (IsDisposed) return;
+
+                if (found.Count == 0)
+                {
+                    if (!ok && !_ctx.Settings.VpnKillSwitch && IsHandleCreated)
+                    {
+                        BeginInvoke(() =>
+                        {
+                            if (IsDisposed) return;
+                            _ctx.Settings.VpnEnabled = false;
+                            _ctx.VpnRouter.ApplySettings(_ctx.Settings);
+                            _ctx.Storage.SaveSettings(_ctx.Settings);
+                            UpdateVpnBadge();
+                        });
+                    }
+                    else if (IsHandleCreated)
+                    {
+                        BeginInvoke(UpdateVpnBadge);
+                    }
+                    return;
+                }
+
+                _ctx.CachedFreeVpnServers = found;
+                _ctx.CachedFreeVpnServersUtc = DateTime.UtcNow;
                 _ctx.VpnRouter.SetFreeFailoverPool(found);
                 if (!ok)
                 {
@@ -2842,9 +2887,17 @@ public sealed class MainForm : Form
                         UpdateVpnBadge();
                     });
                 }
+                else if (IsHandleCreated)
+                {
+                    BeginInvoke(UpdateVpnBadge);
+                }
             }
         }
         catch { }
+        finally
+        {
+            _vpnRefreshLock.Release();
+        }
     }
 
     // ── v5 ADVANCED FEATURES (SITE EXCEPTIONS, SPLIT VIEW, PROFILES, MEDIA, SESSION, TASK MGR) ──
@@ -3136,6 +3189,7 @@ public sealed class MainForm : Form
     {
         SaveCurrentSession();
         _ctx.VpnRouter.FailoverServerPromoted -= OnVpnFailoverPromoted;
+        _ctx.VpnRouter.PoolExhausted -= OnVpnPoolExhausted;
         _memoryTimer.Stop();
         _autocompletePopup.Dispose();
         _activeAppMenu?.SafeClose();
@@ -3284,12 +3338,13 @@ public sealed class MainForm : Form
             using (var owner = new Form { StartPosition = FormStartPosition.Manual, Location = new Point(-32000, -32000), Size = new Size(400, 400), ShowInTaskbar = false })
             {
                 owner.Show();
-                using var popup = new AppMenuPopup(owner, new AppMenuState { Version = "4.2.0", TotalRamMb = 49, CanReopenClosedTab = true, HasNavigatedTab = true },
+                using var popup = new AppMenuPopup(owner, new AppMenuState { Version = "5.0.4", TotalRamMb = 49, CanReopenClosedTab = true, HasNavigatedTab = true },
                     ThemeService.Dark, new Point(1200, 120), enableOutsideDismiss: false);
                 popup.Show();
                 Application.DoEvents();
-                Assert(popup.MenuItemCount >= 22 && popup.MaxItemRightEdge <= popup.Width,
-                    $"AppMenuPopup renders {popup.MenuItemCount} rows cleanly inside {popup.Width}px width");
+                bool subOk = popup.OpenSubMenuForTest(0);
+                Assert(popup.TopLevelRowCount <= 18 && popup.CategoryCount == 5 && popup.MenuItemCount >= 30 && subOk && popup.MaxItemRightEdge <= popup.Width,
+                    $"AppMenuPopup renders {popup.TopLevelRowCount} compact rows + {popup.CategoryCount} submenus ({popup.MenuItemCount} actions) cleanly inside {popup.Width}px width");
                 popup.SafeClose();
 
                 var testIcon = new IconButton { Size = new Size(32, 32), Location = new Point(20, 20) };
@@ -3744,11 +3799,13 @@ public sealed class MainForm : Form
                 using var http = new System.Net.Http.HttpClient(h) { Timeout = TimeSpan.FromSeconds(10) };
 
                 var gResp = http.GetAsync("https://www.google.com/generate_204").GetAwaiter().GetResult();
-                var ipResp = http.GetAsync("https://ip-adresim.net/").GetAwaiter().GetResult();
+                var exResp = http.GetAsync("https://example.com/").GetAwaiter().GetResult();
+                var cfTrace = http.GetStringAsync("https://cloudflare.com/cdn-cgi/trace").GetAwaiter().GetResult();
                 Log($"Live Router -> google/generate_204: {(int)gResp.StatusCode}");
-                Log($"Live Router -> https://ip-adresim.net/: {(int)ipResp.StatusCode}");
+                Log($"Live Router -> https://example.com/: {(int)exResp.StatusCode}");
+                Log($"Live Router -> cloudflare trace len: {cfTrace.Length}");
 
-                if ((int)gResp.StatusCode is 204 or 200 && (int)ipResp.StatusCode is >= 200 and < 400)
+                if ((int)gResp.StatusCode is 204 or 200 && (int)exResp.StatusCode is >= 200 and < 400 && cfTrace.Contains("ip="))
                 {
                     Log("LIVE VPN END-TO-END PASS");
                     exit = 0;
@@ -3757,7 +3814,7 @@ public sealed class MainForm : Form
         }
         catch (Exception ex)
         {
-            Log("[LIVE EXCEPTION] " + ex.Message);
+            Log("[LIVE EXCEPTION] " + ex.Message + (ex.InnerException is not null ? " | INNER: " + ex.InnerException.Message : ""));
         }
 
         if (!string.IsNullOrEmpty(logPath))

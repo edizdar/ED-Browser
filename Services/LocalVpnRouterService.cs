@@ -35,9 +35,11 @@ public sealed class LocalVpnRouterService : IDisposable
     private readonly object _lock = new();
     private readonly object _bwLock = new();
     private readonly List<(FreeVpnServer Server, RouteConfig Route)> _failoverPool = new();
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, int> _relayZeroByteDrops = new(StringComparer.OrdinalIgnoreCase);
     private TcpListener? _listener;
     private CancellationTokenSource? _cts;
     private volatile RouteConfig _route = new(RouteKind.Direct, "", 0, "", "", "Doğrudan (VPN Kapalı)");
+    private long _lastPoolExhaustedTick;
 
     private long _bytesDownInterval;
     private long _bytesUpInterval;
@@ -46,6 +48,7 @@ public sealed class LocalVpnRouterService : IDisposable
     private readonly Stopwatch _bwSw = Stopwatch.StartNew();
 
     public event Action<FreeVpnServer>? FailoverServerPromoted;
+    public event Action? PoolExhausted;
 
     public int ListenPort { get; private set; }
     public bool IsRunning => ListenPort > 0 && _cts is { IsCancellationRequested: false };
@@ -114,6 +117,7 @@ public sealed class LocalVpnRouterService : IDisposable
         {
             _failoverPool.Clear();
             _failoverPool.AddRange(items);
+            _relayZeroByteDrops.Clear();
         }
     }
 
@@ -292,9 +296,10 @@ public sealed class LocalVpnRouterService : IDisposable
                     }
 
                     TcpClient? upstream = null;
+                    RouteConfig? usedRoute = null;
                     try
                     {
-                        upstream = await OpenTunnelWithFailoverAsync(host, port, route, ct).ConfigureAwait(false);
+                        (upstream, usedRoute) = await OpenTunnelWithFailoverAsync(host, port, route, ct).ConfigureAwait(false);
                         using (upstream)
                         {
                             upstream.NoDelay = true;
@@ -310,12 +315,16 @@ public sealed class LocalVpnRouterService : IDisposable
                                 await upStream.FlushAsync(ct).ConfigureAwait(false);
                             }
 
-                            await PumpBidirectionalAsync(clientStream, upStream, ct).ConfigureAwait(false);
+                            var (downBytes, _) = await PumpBidirectionalAsync(client, upstream, clientStream, upStream, ct).ConfigureAwait(false);
+                            if (usedRoute.IsFreeCommunity)
+                                TrackRelayTunnelOutcome(usedRoute, downBytes > 0);
                         }
                     }
                     catch
                     {
                         upstream?.Dispose();
+                        if (route.IsFreeCommunity)
+                            NotifyPoolExhaustedThrottled();
                         await WriteErrorAsync(clientStream, route.KillSwitch ? "503 Service Unavailable (Kill Switch)" : "502 Bad Gateway", ct).ConfigureAwait(false);
                     }
                     return;
@@ -343,7 +352,7 @@ public sealed class LocalVpnRouterService : IDisposable
                             if (bodyPrefix.Length > 0)
                                 await upStream.WriteAsync(bodyPrefix, ct).ConfigureAwait(false);
                             await upStream.FlushAsync(ct).ConfigureAwait(false);
-                            await PumpBidirectionalAsync(clientStream, upStream, ct).ConfigureAwait(false);
+                            await PumpBidirectionalAsync(client, upstream, clientStream, upStream, ct).ConfigureAwait(false);
                         }
                     }
                     catch
@@ -353,7 +362,7 @@ public sealed class LocalVpnRouterService : IDisposable
                         {
                             try
                             {
-                                upstream = await OpenTunnelWithFailoverAsync(targetHost, targetPort, route, ct, skipPrimary: true).ConfigureAwait(false);
+                                (upstream, _) = await OpenTunnelWithFailoverAsync(targetHost, targetPort, route, ct, skipPrimary: true).ConfigureAwait(false);
                                 using (upstream)
                                 {
                                     upstream.NoDelay = true;
@@ -363,13 +372,14 @@ public sealed class LocalVpnRouterService : IDisposable
                                     if (bodyPrefix.Length > 0)
                                         await upStream.WriteAsync(bodyPrefix, ct).ConfigureAwait(false);
                                     await upStream.FlushAsync(ct).ConfigureAwait(false);
-                                    await PumpBidirectionalAsync(clientStream, upStream, ct).ConfigureAwait(false);
+                                    await PumpBidirectionalAsync(client, upstream, clientStream, upStream, ct).ConfigureAwait(false);
                                 }
                                 return;
                             }
                             catch
                             {
                                 upstream?.Dispose();
+                                NotifyPoolExhaustedThrottled();
                             }
                         }
                         await WriteErrorAsync(clientStream, "502 Bad Gateway", ct).ConfigureAwait(false);
@@ -380,7 +390,7 @@ public sealed class LocalVpnRouterService : IDisposable
                 TcpClient? directOrSocks = null;
                 try
                 {
-                    directOrSocks = await OpenTunnelWithFailoverAsync(targetHost, targetPort, route, ct).ConfigureAwait(false);
+                    (directOrSocks, _) = await OpenTunnelWithFailoverAsync(targetHost, targetPort, route, ct).ConfigureAwait(false);
                     using (directOrSocks)
                     {
                         directOrSocks.NoDelay = true;
@@ -391,12 +401,14 @@ public sealed class LocalVpnRouterService : IDisposable
                         if (bodyPrefix.Length > 0)
                             await upStream.WriteAsync(bodyPrefix, ct).ConfigureAwait(false);
                         await upStream.FlushAsync(ct).ConfigureAwait(false);
-                        await PumpBidirectionalAsync(clientStream, upStream, ct).ConfigureAwait(false);
+                        await PumpBidirectionalAsync(client, directOrSocks, clientStream, upStream, ct).ConfigureAwait(false);
                     }
                 }
                 catch
                 {
                     directOrSocks?.Dispose();
+                    if (route.IsFreeCommunity)
+                        NotifyPoolExhaustedThrottled();
                     await WriteErrorAsync(clientStream, "502 Bad Gateway", ct).ConfigureAwait(false);
                 }
             }
@@ -407,7 +419,7 @@ public sealed class LocalVpnRouterService : IDisposable
         }
     }
 
-    private async Task<TcpClient> OpenTunnelWithFailoverAsync(
+    private async Task<(TcpClient Client, RouteConfig UsedRoute)> OpenTunnelWithFailoverAsync(
         string targetHost,
         int targetPort,
         RouteConfig primary,
@@ -419,8 +431,9 @@ public sealed class LocalVpnRouterService : IDisposable
             try
             {
                 using var hsCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                hsCts.CancelAfter(5500);
-                return await OpenTunnelAsync(targetHost, targetPort, primary, hsCts.Token).ConfigureAwait(false);
+                hsCts.CancelAfter(primary.IsFreeCommunity ? 4200 : 6000);
+                var c = await OpenTunnelAsync(targetHost, targetPort, primary, hsCts.Token).ConfigureAwait(false);
+                return (c, primary);
             }
             catch when (primary.IsFreeCommunity && !ct.IsCancellationRequested)
             {
@@ -434,7 +447,7 @@ public sealed class LocalVpnRouterService : IDisposable
             backups = _failoverPool
                 .Where(x => !(x.Route.UpstreamHost.Equals(primary.UpstreamHost, StringComparison.OrdinalIgnoreCase) &&
                               x.Route.UpstreamPort == primary.UpstreamPort))
-                .Take(3)
+                .Take(5)
                 .ToList();
         }
 
@@ -445,7 +458,7 @@ public sealed class LocalVpnRouterService : IDisposable
             try
             {
                 using var hsCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                hsCts.CancelAfter(4500);
+                hsCts.CancelAfter(3600);
                 var client = await OpenTunnelAsync(targetHost, targetPort, cfg, hsCts.Token).ConfigureAwait(false);
 
                 bool promoted = false;
@@ -470,7 +483,7 @@ public sealed class LocalVpnRouterService : IDisposable
                 if (promoted)
                     FailoverServerPromoted?.Invoke(srv);
 
-                return client;
+                return (client, cfg);
             }
             catch (Exception ex)
             {
@@ -481,6 +494,66 @@ public sealed class LocalVpnRouterService : IDisposable
         throw lastErr ?? new IOException(primary.KillSwitch
             ? "VPN Kill Switch active and all relays failed."
             : "All free VPN relays failed to tunnel target host.");
+    }
+
+    private void TrackRelayTunnelOutcome(RouteConfig usedRoute, bool receivedData)
+    {
+        var key = $"{usedRoute.UpstreamHost}:{usedRoute.UpstreamPort}";
+        if (receivedData)
+        {
+            _relayZeroByteDrops.TryRemove(key, out _);
+            return;
+        }
+
+        int drops = _relayZeroByteDrops.AddOrUpdate(key, 1, (_, prev) => prev + 1);
+        if (drops < 2) return;
+        _relayZeroByteDrops.TryRemove(key, out _);
+
+        FreeVpnServer? promotedSrv = null;
+        bool exhausted = false;
+        lock (_lock)
+        {
+            if (!_route.UpstreamHost.Equals(usedRoute.UpstreamHost, StringComparison.OrdinalIgnoreCase) ||
+                _route.UpstreamPort != usedRoute.UpstreamPort)
+                return;
+
+            var next = _failoverPool.FirstOrDefault(x =>
+                !(x.Route.UpstreamHost.Equals(usedRoute.UpstreamHost, StringComparison.OrdinalIgnoreCase) &&
+                  x.Route.UpstreamPort == usedRoute.UpstreamPort));
+
+            if (next.Server is not null)
+            {
+                int idx = _failoverPool.FindIndex(x =>
+                    x.Route.UpstreamHost.Equals(usedRoute.UpstreamHost, StringComparison.OrdinalIgnoreCase) &&
+                    x.Route.UpstreamPort == usedRoute.UpstreamPort);
+                if (idx >= 0)
+                {
+                    var bad = _failoverPool[idx];
+                    _failoverPool.RemoveAt(idx);
+                    _failoverPool.Add(bad);
+                }
+                _route = next.Route with { KillSwitch = _route.KillSwitch };
+                promotedSrv = next.Server;
+            }
+            else
+            {
+                exhausted = true;
+            }
+        }
+
+        if (promotedSrv is not null)
+            FailoverServerPromoted?.Invoke(promotedSrv);
+        else if (exhausted)
+            NotifyPoolExhaustedThrottled();
+    }
+
+    private void NotifyPoolExhaustedThrottled()
+    {
+        long now = Environment.TickCount64;
+        long prev = Interlocked.Read(ref _lastPoolExhaustedTick);
+        if (now - prev < 25_000) return;
+        if (Interlocked.CompareExchange(ref _lastPoolExhaustedTick, now, prev) == prev)
+            PoolExhausted?.Invoke();
     }
 
     private static async Task<TcpClient> OpenTunnelAsync(string targetHost, int targetPort, RouteConfig route, CancellationToken ct)
@@ -624,25 +697,45 @@ public sealed class LocalVpnRouterService : IDisposable
         }
     }
 
-    private async Task PumpBidirectionalAsync(NetworkStream clientStream, NetworkStream upStream, CancellationToken ct)
+    private async Task<(long DownBytes, long UpBytes)> PumpBidirectionalAsync(
+        TcpClient clientTcp,
+        TcpClient upTcp,
+        NetworkStream clientStream,
+        NetworkStream upStream,
+        CancellationToken ct)
     {
         using var closeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        var tUp = CopyStreamSafeAsync(clientStream, upStream, isDownload: false, closeCts.Token);
-        var tDown = CopyStreamSafeAsync(upStream, clientStream, isDownload: true, closeCts.Token);
-        await Task.WhenAny(tUp, tDown).ConfigureAwait(false);
-        closeCts.Cancel();
-        try { await Task.WhenAll(tUp, tDown).ConfigureAwait(false); } catch { }
+        var tUp = CopyStreamHalfCloseAsync(clientStream, upStream, upTcp, isDownload: false, closeCts.Token);
+        var tDown = CopyStreamHalfCloseAsync(upStream, clientStream, clientTcp, isDownload: true, closeCts.Token);
+
+        var first = await Task.WhenAny(tUp, tDown).ConfigureAwait(false);
+        var other = first == tUp ? tDown : tUp;
+
+        // Allow the remaining direction to finish draining cleanly after TCP half-close
+        if (!other.IsCompleted)
+        {
+            var grace = Task.Delay(3500, ct);
+            if (await Task.WhenAny(other, grace).ConfigureAwait(false) == grace)
+                closeCts.Cancel();
+        }
+
+        long upBytes = 0, downBytes = 0;
+        try { upBytes = await tUp.ConfigureAwait(false); } catch { }
+        try { downBytes = await tDown.ConfigureAwait(false); } catch { }
+        return (downBytes, upBytes);
     }
 
-    private async Task CopyStreamSafeAsync(Stream src, Stream dst, bool isDownload, CancellationToken ct)
+    private async Task<long> CopyStreamHalfCloseAsync(Stream src, Stream dst, TcpClient dstTcp, bool isDownload, CancellationToken ct)
     {
         var buf = new byte[32768];
+        long total = 0;
         try
         {
             while (true)
             {
                 int read = await src.ReadAsync(buf, ct).ConfigureAwait(false);
                 if (read <= 0) break;
+                total += read;
                 if (isDownload)
                 {
                     Interlocked.Add(ref _bytesDownInterval, read);
@@ -658,6 +751,11 @@ public sealed class LocalVpnRouterService : IDisposable
             }
         }
         catch { }
+        finally
+        {
+            try { dstTcp.Client.Shutdown(SocketShutdown.Send); } catch { }
+        }
+        return total;
     }
 
     private static async Task<(byte[] Headers, byte[] BodyPrefix)> ReadHttpHeaderBlockAsync(NetworkStream stream, CancellationToken ct)

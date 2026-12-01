@@ -17,6 +17,8 @@ public sealed class BrowserContext
     public List<HistoryEntry> History { get; set; }
     public List<DownloadRecord> Downloads { get; set; }
     public List<QuickShortcut> Shortcuts { get; set; }
+    public List<FreeVpnServer> CachedFreeVpnServers { get; set; } = new();
+    public DateTime CachedFreeVpnServersUtc { get; set; } = DateTime.MinValue;
 
     private CoreWebView2Environment? _sharedEnv;
     private readonly SemaphoreSlim _envLock = new(1, 1);
