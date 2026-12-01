@@ -7,7 +7,7 @@ namespace EDBrowser.UI;
 
 public sealed class AppMenuState
 {
-    public string Version { get; init; } = "5.0.5";
+    public string Version { get; init; } = "5.1.0";
     public long TotalRamMb { get; init; }
     public bool IsDarkTheme { get; init; } = true;
     public bool AdBlockEnabled { get; init; } = true;
@@ -20,6 +20,7 @@ public sealed class AppMenuState
     public bool CanReopenClosedTab { get; init; }
     public bool HasNavigatedTab { get; init; }
     public bool IsPageTranslated { get; init; }
+    public bool IsCurrentSiteForceDark { get; init; }
     public int ZoomPercent { get; init; } = 100;
     public bool IsFullscreen { get; init; }
 
@@ -57,6 +58,12 @@ public sealed class AppMenuState
     public Action? SavePageAs { get; init; }
     public Action? PrintPage { get; init; }
     public Action? PrintToPdf { get; init; }
+    public Action? ExportMarkdown { get; init; }
+    public Action? ShowQrCode { get; init; }
+    public Action? OpenMediaBoost { get; init; }
+    public Action? ToggleForceDarkSite { get; init; }
+    public Action? OpenCommandPalette { get; init; }
+    public Action? OpenPageWatcher { get; init; }
     public Action? ViewPageSource { get; init; }
     public Action? TakeScreenshot { get; init; }
 
@@ -232,8 +239,12 @@ public sealed class AppMenuPopup : Form
         {
             new AppSubMenuItem(VectorIcon.Translate, _state.IsPageTranslated ? "Orijinal Dile Dön" : "Sayfayı Türkçeye Çevir", "", _state.HasNavigatedTab, _state.TranslatePage),
             new AppSubMenuItem(VectorIcon.Book, "Okuyucu Modu", "Ctrl+Alt+R", _state.HasNavigatedTab, _state.ToggleReaderMode),
+            new AppSubMenuItem(VectorIcon.Moon, _state.IsCurrentSiteForceDark ? "Zorunlu Koyu Modu Kapat" : "Bu Sitede Zorunlu Koyu Mod", "", _state.HasNavigatedTab, _state.ToggleForceDarkSite),
+            new AppSubMenuItem(VectorIcon.VolumeOn, "Video Hız & Ses Yükseltici (%300)", "", _state.HasNavigatedTab, _state.OpenMediaBoost),
             new AppSubMenuItem(VectorIcon.Search, "Sayfada Ara", "Ctrl+F", true, _state.FindInPage),
             AppSubMenuItem.Separator,
+            new AppSubMenuItem(VectorIcon.Save, "Makaleyi Markdown / Metin Kaydet", "", _state.HasNavigatedTab, _state.ExportMarkdown),
+            new AppSubMenuItem(VectorIcon.Globe, "Telefona Gönder (QR Kod)", "", _state.HasNavigatedTab, _state.ShowQrCode),
             new AppSubMenuItem(VectorIcon.Save, "Sayfayı Farklı Kaydet", "Ctrl+S", _state.HasNavigatedTab, _state.SavePageAs),
             new AppSubMenuItem(VectorIcon.Printer, "Yazdır", "Ctrl+P", _state.HasNavigatedTab, _state.PrintPage),
             new AppSubMenuItem(VectorIcon.FilePdf, "PDF Olarak Kaydet", "", _state.HasNavigatedTab, _state.PrintToPdf),
@@ -251,6 +262,9 @@ public sealed class AppMenuPopup : Form
 
         y = AddCategoryRow(y, VectorIcon.Terminal, "Diğer Araçlar", new[]
         {
+            new AppSubMenuItem(VectorIcon.Search, "Hızlı Komut Paleti", "Ctrl+K", true, _state.OpenCommandPalette),
+            new AppSubMenuItem(VectorIcon.RefreshUpdate, "Sayfa Değişiklik Takipçisi", "", true, _state.OpenPageWatcher),
+            AppSubMenuItem.Separator,
             new AppSubMenuItem(VectorIcon.Bolt, "RAM Optimize Et", "", true, _state.OptimizeRam),
             new AppSubMenuItem(VectorIcon.Activity, "Görev Yöneticisi", "Shift+Esc", true, _state.OpenTaskManager),
             AppSubMenuItem.Separator,

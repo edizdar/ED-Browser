@@ -42,6 +42,9 @@ public sealed class BrowserTab : IDisposable
     private string _topHost = string.Empty;
     private readonly HashSet<string> _httpsFailedHosts = new(StringComparer.OrdinalIgnoreCase);
     private string? _lastUpgradedFromHttpUrl;
+    public double PlaybackSpeed { get; private set; } = 1.0;
+    public int VolumeBoostPercent { get; private set; } = 100;
+
     private bool _disposed;
 
     public event Action<BrowserTab>? StateChanged;
@@ -60,6 +63,8 @@ public sealed class BrowserTab : IDisposable
     public event Action? PrintToPdfRequested;
     public event Action? ScreenshotRequested;
     public event Action? ReaderModeRequested;
+    public event Action? QrCodeRequested;
+    public event Action? ExportMarkdownRequested;
     public event Action<string>? TranslatePageRequested;
     public event Action? RestoreOriginalLanguageRequested;
     public event Action<string, string>? TranslateSelectionRequested;
@@ -434,6 +439,20 @@ public sealed class BrowserTab : IDisposable
                         }}
                     }})();");
             }
+
+            if (_ctx.Settings.AutoHideCookieBanners &&
+                !_ctx.Settings.AdBlockWhitelistHosts.Contains(_topHost, StringComparer.OrdinalIgnoreCase))
+            {
+                _ = InjectCookieBannerBlockerAsync();
+            }
+
+            bool forceDark = _ctx.Settings.ForceDarkAllSites ||
+                             (!string.IsNullOrEmpty(_topHost) &&
+                              _ctx.Settings.ForceDarkHosts.Contains(_topHost, StringComparer.OrdinalIgnoreCase));
+            if (forceDark)
+            {
+                _ = ApplyForceDarkModeAsync(true);
+            }
         }
 
         StateChanged?.Invoke(this);
@@ -711,6 +730,8 @@ public sealed class BrowserTab : IDisposable
         e.MenuItems.Add(MakeCmd("Sayfayı Farklı Kaydet… (Ctrl+S)", () => SavePageRequested?.Invoke()));
         e.MenuItems.Add(MakeCmd("Yazdır… (Ctrl+P)", () => PrintRequested?.Invoke()));
         e.MenuItems.Add(MakeCmd("PDF Olarak Kaydet", () => PrintToPdfRequested?.Invoke()));
+        e.MenuItems.Add(MakeCmd("Makaleyi Markdown / Metin Kaydet", () => ExportMarkdownRequested?.Invoke()));
+        e.MenuItems.Add(MakeCmd("Telefona Gönder (QR Kod)", () => QrCodeRequested?.Invoke()));
         e.MenuItems.Add(MakeCmd("Ekran Görüntüsü Al (Ctrl+Shift+S)", () => ScreenshotRequested?.Invoke()));
         e.MenuItems.Add(MakeCmd(IsReaderMode ? "Okuyucu Modundan Çık" : "Okuyucu Modu (Ctrl+Alt+R)", () => ReaderModeRequested?.Invoke()));
         e.MenuItems.Add(MakeCmd("Sayfa Bağlantısını Kopyala", () =>
@@ -1344,6 +1365,160 @@ public sealed class BrowserTab : IDisposable
                 (document.body || document.documentElement).appendChild(box);
             }})();";
         await WebView.CoreWebView2.ExecuteScriptAsync(script);
+    }
+
+    public async Task InjectCookieBannerBlockerAsync()
+    {
+        if (WebView?.CoreWebView2 is null) return;
+        const string script = """
+            (function() {
+                if (document.getElementById('ed-cookie-blocker-css')) return;
+                const css = `
+                    #onetrust-consent-sdk, #onetrust-banner-sdk, .onetrust-pc-dark-filter,
+                    #CybotCookiebotDialog, #CybotCookiebotDialogBodyUnderlay,
+                    #didomi-host, .didomi-popup-backdrop,
+                    .qc-cmp2-container, .fc-consent-root, .fc-dialog-overlay,
+                    #cookie-notice, #cookie-law-info-bar, #cookiebanner, #cookie-banner,
+                    .cookie-banner, .cookie-consent, .cookie-consent-banner, .cookie-notice,
+                    .cc-window, .cc-banner, .gdpr-banner, .cmp-container,
+                    [id*="cookie-consent" i], [class*="cookie-consent" i],
+                    [id*="cookie-banner" i], [class*="cookie-banner" i]
+                    { display: none !important; visibility: hidden !important; pointer-events: none !important; }
+                `;
+                const st = document.createElement('style');
+                st.id = 'ed-cookie-blocker-css';
+                st.textContent = css;
+                (document.head || document.documentElement).appendChild(st);
+                try {
+                    const b = document.body;
+                    if (b && getComputedStyle(b).overflow === 'hidden' && document.querySelector('#onetrust-consent-sdk, .qc-cmp2-container, .fc-consent-root, #didomi-host')) {
+                        b.style.setProperty('overflow', 'auto', 'important');
+                        document.documentElement.style.setProperty('overflow', 'auto', 'important');
+                    }
+                } catch {}
+            })();
+            """;
+        try { await WebView.CoreWebView2.ExecuteScriptAsync(script); } catch { }
+    }
+
+    public async Task ApplyForceDarkModeAsync(bool enable)
+    {
+        if (WebView?.CoreWebView2 is null) return;
+        if (!enable)
+        {
+            try { await WebView.CoreWebView2.ExecuteScriptAsync("document.getElementById('ed-force-dark-css')?.remove();"); } catch { }
+            return;
+        }
+        const string script = """
+            (function() {
+                if (document.getElementById('ed-force-dark-css')) return;
+                const st = document.createElement('style');
+                st.id = 'ed-force-dark-css';
+                st.textContent = `
+                    html { filter: invert(0.92) hue-rotate(180deg) !important; background-color: #111318 !important; }
+                    img, video, picture, canvas, svg, iframe, [style*="background-image"] {
+                        filter: invert(1) hue-rotate(180deg) !important;
+                    }
+                `;
+                (document.head || document.documentElement).appendChild(st);
+            })();
+            """;
+        try { await WebView.CoreWebView2.ExecuteScriptAsync(script); } catch { }
+    }
+
+    public async Task ApplyMediaBoostAsync(double speed, int volumePercent)
+    {
+        PlaybackSpeed = Math.Clamp(speed, 0.5, 3.0);
+        VolumeBoostPercent = Math.Clamp(volumePercent, 100, 300);
+        if (WebView?.CoreWebView2 is null) return;
+
+        var speedStr = PlaybackSpeed.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
+        var gainStr = (VolumeBoostPercent / 100.0).ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
+        var script = $$"""
+            (function() {
+                const spd = {{speedStr}};
+                const gainVal = {{gainStr}};
+                window.__edMediaGains = window.__edMediaGains || new WeakMap();
+                const els = document.querySelectorAll('video, audio');
+                for (const el of els) {
+                    try { el.playbackRate = spd; } catch {}
+                    try {
+                        let rec = window.__edMediaGains.get(el);
+                        if (!rec && gainVal > 1.0) {
+                            const AC = window.AudioContext || window.webkitAudioContext;
+                            if (AC) {
+                                const ctx = new AC();
+                                const src = ctx.createMediaElementSource(el);
+                                const gain = ctx.createGain();
+                                src.connect(gain);
+                                gain.connect(ctx.destination);
+                                rec = { ctx, gain };
+                                window.__edMediaGains.set(el, rec);
+                            }
+                        }
+                        if (rec) {
+                            if (rec.ctx.state === 'suspended') rec.ctx.resume().catch(() => {});
+                            rec.gain.gain.value = gainVal;
+                        }
+                    } catch {}
+                }
+            })();
+            """;
+        try { await WebView.CoreWebView2.ExecuteScriptAsync(script); } catch { }
+    }
+
+    public async Task<string> ExtractCleanArticleAsync(bool asMarkdown)
+    {
+        if (WebView?.CoreWebView2 is null) return string.Empty;
+        string mdFlag = asMarkdown ? "true" : "false";
+        var script = $$"""
+            (function() {
+                const asMd = {{mdFlag}};
+                const root = document.querySelector('article, main, [role="main"], .post-content, .article-body') || document.body;
+                if (!root) return '';
+                const clone = root.cloneNode(true);
+                clone.querySelectorAll('script, style, nav, footer, aside, iframe, noscript, form, button, .ad, [class*="cookie" i]').forEach(n => n.remove());
+                const lines = [];
+                const title = (document.title || '').trim();
+                if (title) lines.push(asMd ? ('# ' + title) : title);
+                lines.push(asMd ? ('> Kaynak: ' + location.href) : ('Kaynak: ' + location.href));
+                lines.push('');
+
+                const blocks = clone.querySelectorAll('h1, h2, h3, h4, p, li, blockquote, pre');
+                const seen = new Set();
+                for (const el of blocks) {
+                    const txt = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+                    if (!txt || txt.length < 3 || seen.has(txt)) continue;
+                    seen.add(txt);
+                    const tag = el.tagName.toLowerCase();
+                    if (asMd) {
+                        if (tag === 'h1') lines.push('# ' + txt);
+                        else if (tag === 'h2') lines.push('## ' + txt);
+                        else if (tag === 'h3' || tag === 'h4') lines.push('### ' + txt);
+                        else if (tag === 'li') lines.push('- ' + txt);
+                        else if (tag === 'blockquote') lines.push('> ' + txt);
+                        else if (tag === 'pre') lines.push('```\n' + txt + '\n```');
+                        else lines.push(txt);
+                    } else {
+                        lines.push(tag === 'li' ? ('• ' + txt) : txt);
+                    }
+                    lines.push('');
+                }
+                if (lines.length <= 3) {
+                    lines.push((clone.innerText || '').trim());
+                }
+                return lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+            })();
+            """;
+        try
+        {
+            var raw = await WebView.CoreWebView2.ExecuteScriptAsync(script);
+            return JsonSerializer.Deserialize<string>(raw) ?? string.Empty;
+        }
+        catch
+        {
+            return string.Empty;
+        }
     }
 
     public void Dispose()

@@ -2,6 +2,24 @@
 
 ---
 
+## v5.1.0 — 7 Yeni Üretkenlik & Gizlilik Özelliği Paketi
+- ⌨️ **Hızlı Komut Paleti (`Ctrl+K` — `UI/CommandPalettePopup.cs`):**
+  - Açık sekmeler, tüm yer imleri (klasörler dahil), son geçmiş ve 19 tarayıcı komutunda anlık arama ve `↑↓` + `Enter` ile doğrudan çalıştırma.
+- 🍪 **Otomatik Çerez Penceresi Engelleyici (`UI/BrowserTab.cs`, `UI/VpnPrivacyPopup.cs`):**
+  - OneTrust, Cookiebot, Didomi, Quantcast, FundingChoices ve yaygın GDPR/çerez açılır pencerelerini otomatik gizler ve sayfa kaydırma kilidini açar (varsayılan açık; beyaz liste sitelerine saygı duyar).
+- 🌙 **Site Bazlı Zorunlu Koyu Mod (`Force Dark Mode` — `UI/BrowserTab.cs`, `UI/MainForm.cs`):**
+  - Koyu teması olmayan beyaz siteleri fotoğraf ve videoların doğal renklerini koruyarak anında göz dostu koyu moda çevirir (`🔒` site güvenliği menüsü, `⋮ → Sayfa ve Çeviri` veya `Ctrl+K` ile site bazlı tek tıkla aç/kapat).
+- 📱 **Telefona Gönder — %100 Çevrimdışı QR Kod (`Services/QrCodeGenerator.cs`, `UI/QrCodePopup.cs`):**
+  - Hiçbir dış API'ye URL göndermeden tamamen yerel ISO/IEC 18004 QR kod üretir; telefon kamerasıyla okutma, link kopyalama ve `.png` olarak kaydetme destekler.
+- 🔊 **Eklentisiz Video Hızlandırıcı (`0.5x–3x`) & Ses Yükseltici (`%300` — `UI/MediaBoostPopup.cs`):**
+  - Sayfadaki tüm `<video>` ve `<audio>` öğelerine Web Audio `GainNode` ile %300'e kadar ses yükseltme ve 0.5x–3.0x oynatma hızı kontrolü.
+- 🔔 **Sayfa Değişiklik Takipçisi (`Services/PageWatcherService.cs`, `UI/PageWatcherDialog.cs`):**
+  - Ürün fiyatı, duyuru veya sınav sonuç sayfalarını tek tıkla takibe alıp arka planda periyodik SHA-256 içerik karşılaştırmasıyla değişiklik olduğunda masaüstü bildirimi verir.
+- 📝 **Tek Tıkla Makaleyi Temiz Markdown / Metin (`.md` / `.txt`) Kaydetme:**
+  - Reklam, menü ve yan panellerden arındırılmış temiz makale içeriğini başlık ve kaynak bağlantısıyla birlikte `.md` veya `.txt` olarak bilgisayara kaydeder.
+
+---
+
 ## v5.0.5 — Opera VPN Tarzı Tek Tık Ücretsiz VPN Arayüzü, Açılışta Hazır Sunucu Havuzu & 6 Kaynaklı Hızlı Tarama
 - 🛡️ **Opera VPN Tarzı Sade & Tek Tık VPN Penceresi (`UI/VpnPrivacyPopup.cs`):**
   - Karmaşık teknik ayarlar ilk ekrandan kaldırılıp tek bir büyük **`Ücretsiz VPN` Aç/Kapat** anahtarı, **4 Sanal Konum düğmesi** (`En İyi Konum`, `Avrupa`, `Amerika`, `Asya`), **`↻ Hızlı Sunucuya Geç`**, **`IP Kontrol Et`** ve otomatik çıkış IP göstergesiyle Opera VPN sadeliğine kavuşturuldu.

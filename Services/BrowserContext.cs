@@ -13,6 +13,7 @@ public sealed class BrowserContext
     public AdBlockerService AdBlocker { get; }
     public ExtensionService Extensions { get; }
     public LocalVpnRouterService VpnRouter { get; }
+    public PageWatcherService PageWatcher { get; }
     public List<BookmarkItem> Bookmarks { get; set; }
     public List<HistoryEntry> History { get; set; }
     public List<DownloadRecord> Downloads { get; set; }
@@ -35,6 +36,7 @@ public sealed class BrowserContext
         VpnRouter = new LocalVpnRouterService();
         VpnRouter.Start();
         VpnRouter.ApplySettings(Settings);
+        PageWatcher = new PageWatcherService(Storage);
         Bookmarks = Storage.LoadBookmarks();
         History = Storage.LoadHistory();
         Downloads = Storage.LoadDownloads();

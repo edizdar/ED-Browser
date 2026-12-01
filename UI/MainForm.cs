@@ -1155,6 +1155,7 @@ public sealed class MainForm : Form
         CanReopenClosedTab = _closedTabUrls.Count > 0,
         HasNavigatedTab = _activeTab?.HasNavigated ?? false,
         IsPageTranslated = _activeTab?.IsTranslated ?? false,
+        IsCurrentSiteForceDark = IsHostForceDark(TryGetHost(_activeTab?.Url)),
         ZoomPercent = (int)Math.Round((_activeTab?.ZoomFactor ?? 1.0) * 100),
         IsFullscreen = _isFullscreen,
         NewTab = () => _ = AddTabAsync(),
@@ -1191,6 +1192,12 @@ public sealed class MainForm : Form
         SavePageAs = () => _ = SaveActivePageAsAsync(),
         PrintPage = () => _activeTab?.PrintPage(),
         PrintToPdf = () => _ = SaveActivePageAsPdfAsync(),
+        ExportMarkdown = () => _ = ExportActiveArticleMarkdownAsync(),
+        ShowQrCode = ShowQrCodeDialog,
+        OpenMediaBoost = ShowMediaBoostDialog,
+        ToggleForceDarkSite = () => _ = ToggleForceDarkCurrentSiteAsync(),
+        OpenCommandPalette = ShowCommandPalette,
+        OpenPageWatcher = OpenPageWatcherDialog,
         ViewPageSource = () => _ = ViewPageSourceAsync(),
         TakeScreenshot = ShowScreenshotMenu,
         ClearBrowsingData = OpenClearBrowsingDataDialog,
@@ -1223,6 +1230,8 @@ public sealed class MainForm : Form
         tab.PrintToPdfRequested += () => BeginInvoke(() => { _ = SaveActivePageAsPdfAsync(); });
         tab.ScreenshotRequested += () => BeginInvoke(ShowScreenshotMenu);
         tab.ReaderModeRequested += () => BeginInvoke(() => { if (_activeTab is not null) _ = _activeTab.ToggleReaderModeAsync(); });
+        tab.QrCodeRequested += () => BeginInvoke(ShowQrCodeDialog);
+        tab.ExportMarkdownRequested += () => BeginInvoke(() => { _ = ExportActiveArticleMarkdownAsync(); });
         tab.TranslatePageRequested += lang => BeginInvoke(() => { _ = TranslateActiveTabAsync(lang); });
         tab.RestoreOriginalLanguageRequested += () => BeginInvoke(() => { _ = RestoreActiveTabTranslationAsync(); });
         tab.TranslateSelectionRequested += (txt, lang) => BeginInvoke(() => { if (_activeTab is not null) _ = _activeTab.ShowSelectionTranslationPopupAsync(txt, lang); });
@@ -2033,6 +2042,8 @@ public sealed class MainForm : Form
     }
 
     // ── RAM OPTIMIZER & MEMORY MONITOR ──────────────────────────────────────────
+    private int _watcherTickCounter;
+
     private async Task OnMemoryTimerTickAsync()
     {
         var now = DateTime.UtcNow;
@@ -2052,6 +2063,28 @@ public sealed class MainForm : Form
         }
 
         RefreshMemoryBadge();
+
+        // Check due PageWatcher items every ~2 minutes (24 x 5s)
+        if (!_incognito && ++_watcherTickCounter >= 24)
+        {
+            _watcherTickCounter = 0;
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    var changed = await _ctx.PageWatcher.CheckDueItemsAsync();
+                    if (changed.Count > 0 && !IsDisposed && IsHandleCreated)
+                    {
+                        BeginInvoke(() =>
+                        {
+                            if (IsDisposed) return;
+                            ShowToast("Sayfa Değişikliği Tespit Edildi!", $"{changed[0].Title} güncellendi.");
+                        });
+                    }
+                }
+                catch { }
+            });
+        }
     }
 
     private async Task OptimizeRamNowAsync()
@@ -2532,6 +2565,7 @@ public sealed class MainForm : Form
         if (mods == Keys.Control && key == Keys.N) { OpenNewWindow(); return true; }
         if (mods == Keys.Control && key == Keys.W) { if (_activeTab is not null && !_activeTab.IsPinned) _ = CloseTabAsync(_activeTab); return true; }
         if (mods == Keys.Control && key == Keys.L) { _urlBox.Focus(); _urlBox.SelectAll(); return true; }
+        if (mods == Keys.Control && key == Keys.K) { ShowCommandPalette(); return true; }
         if ((mods == Keys.Control && key == Keys.R) || keyData == Keys.F5) { _activeTab?.ReloadOrStop(); return true; }
         if (mods == Keys.Alt && key == Keys.Left) { _activeTab?.GoBack(); return true; }
         if (mods == Keys.Alt && key == Keys.Right) { _activeTab?.GoForward(); return true; }
@@ -2968,9 +3002,18 @@ public sealed class MainForm : Form
                     _ctx.Settings.HttpsOnlyBypassHosts.Add(host);
                 _ctx.Storage.SaveSettings(_ctx.Settings);
             });
+
+            bool fDark = IsHostForceDark(host);
+            menu.Items.Add(fDark ? $"Bu Sitede Zorunlu Koyu Modu Kapat ({host})" : $"Bu Sitede Zorunlu Koyu Modu Aç ({host})", null, (_, _) =>
+            {
+                _ = ToggleForceDarkCurrentSiteAsync();
+            });
         }
 
         menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add("Telefona Gönder (QR Kod)", null, (_, _) => ShowQrCodeDialog());
+        menu.Items.Add("Video Hız & Ses Yükseltici (%300)", null, (_, _) => ShowMediaBoostDialog());
+        menu.Items.Add("Sayfa Değişiklik Takipçisi", null, (_, _) => OpenPageWatcherDialog());
         menu.Items.Add("VPN & Gizlilik Kalkanını Aç", null, (_, _) => ShowVpnPrivacyPopup());
         menu.Items.Add("Okuyucu Modu (Ctrl+Alt+R)", null, async (_, _) =>
         {
@@ -2979,6 +3022,152 @@ public sealed class MainForm : Form
 
         var r = _secBtn.RectangleToScreen(_secBtn.ClientRectangle);
         menu.Show(new Point(r.Left, r.Bottom + 4));
+    }
+
+    // ── v5.1 PRODUCTIVITY SUITE (COMMAND PALETTE, FORCE DARK, QR, MEDIA BOOST, WATCHER, MARKDOWN) ──
+    private bool IsHostForceDark(string host) =>
+        _ctx.Settings.ForceDarkAllSites ||
+        (!string.IsNullOrEmpty(host) && _ctx.Settings.ForceDarkHosts.Contains(host, StringComparer.OrdinalIgnoreCase));
+
+    private async Task ToggleForceDarkCurrentSiteAsync()
+    {
+        if (_activeTab is null || !_activeTab.HasNavigated) return;
+        var host = TryGetHost(_activeTab.Url);
+        if (string.IsNullOrEmpty(host)) return;
+
+        bool currentlyDark = _ctx.Settings.ForceDarkHosts.Contains(host, StringComparer.OrdinalIgnoreCase);
+        if (currentlyDark)
+            _ctx.Settings.ForceDarkHosts.RemoveAll(x => x.Equals(host, StringComparison.OrdinalIgnoreCase));
+        else
+            _ctx.Settings.ForceDarkHosts.Add(host);
+
+        _ctx.Storage.SaveSettings(_ctx.Settings);
+        await _activeTab.ApplyForceDarkModeAsync(!currentlyDark);
+    }
+
+    private void ShowQrCodeDialog()
+    {
+        if (_activeTab is null || string.IsNullOrWhiteSpace(_activeTab.Url))
+        {
+            MessageBox.Show(this, "QR kod oluşturmak için önce bir web sayfası açın.", "Telefona Gönder", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+        using var dlg = new QrCodePopup(_activeTab.Title, _activeTab.Url, _palette);
+        dlg.ShowDialog(this);
+    }
+
+    private void ShowMediaBoostDialog()
+    {
+        if (_activeTab is null || !_activeTab.HasNavigated)
+        {
+            MessageBox.Show(this, "Video/ses ayarı için önce bir sayfa açın.", "Video Hız & Ses Yükseltici", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+        using var dlg = new MediaBoostPopup(_activeTab.PlaybackSpeed, _activeTab.VolumeBoostPercent, _palette, (spd, vol) =>
+        {
+            if (_activeTab is not null)
+                _ = _activeTab.ApplyMediaBoostAsync(spd, vol);
+        });
+        dlg.ShowDialog(this);
+    }
+
+    private void OpenPageWatcherDialog()
+    {
+        using var dlg = new PageWatcherDialog(
+            _ctx.PageWatcher,
+            _palette,
+            _activeTab?.Title ?? "",
+            _activeTab?.Url ?? "",
+            url => _ = AddTabAsync(url));
+        dlg.ShowDialog(this);
+    }
+
+    private async Task ExportActiveArticleMarkdownAsync()
+    {
+        if (_activeTab is null || !_activeTab.HasNavigated) return;
+        using var sfd = new SaveFileDialog
+        {
+            Title = "Makaleyi Temiz Markdown / Metin Olarak Kaydet",
+            Filter = "Markdown Belgesi (*.md)|*.md|Düz Metin (*.txt)|*.txt",
+            FileName = SanitizeFileName(_activeTab.Title) + ".md"
+        };
+        if (sfd.ShowDialog(this) != DialogResult.OK) return;
+
+        bool asMd = !sfd.FileName.EndsWith(".txt", StringComparison.OrdinalIgnoreCase);
+        var content = await _activeTab.ExtractCleanArticleAsync(asMd);
+        if (string.IsNullOrWhiteSpace(content))
+        {
+            MessageBox.Show(this, "Bu sayfadan çıkarılabilir metin bulunamadı.", "Makale Kaydet", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+        await File.WriteAllTextAsync(sfd.FileName, content, new System.Text.UTF8Encoding(false));
+        ShowToast("Makale Kaydedildi", Path.GetFileName(sfd.FileName));
+    }
+
+    private static string SanitizeFileName(string name)
+    {
+        var invalid = Path.GetInvalidFileNameChars();
+        var cleaned = new string((name ?? "makale").Select(c => invalid.Contains(c) ? '_' : c).ToArray()).Trim();
+        if (cleaned.Length > 60) cleaned = cleaned[..60].Trim();
+        return string.IsNullOrWhiteSpace(cleaned) ? "makale" : cleaned;
+    }
+
+    private void ShowCommandPalette()
+    {
+        var entries = new List<CommandPaletteEntry>();
+
+        // 1. Browser Commands
+        entries.Add(new("Komut", "Yeni Sekme Aç", "Boş yeni sekme", "Ctrl+T", () => _ = AddTabAsync()));
+        entries.Add(new("Komut", "VPN & Gizlilik Kalkanı", "Ücretsiz tek tık VPN & sanal konum", "", ShowVpnPrivacyPopup));
+        entries.Add(new("Komut", "Bu Sitede Zorunlu Koyu Mod", "Açık siteyi göz dostu koyu moda çevir", "", () => _ = ToggleForceDarkCurrentSiteAsync()));
+        entries.Add(new("Komut", "Telefona Gönder (QR Kod)", "Açık sayfanın çevrimdışı QR kodunu göster", "", ShowQrCodeDialog));
+        entries.Add(new("Komut", "Video Hız & Ses Yükseltici (%300)", "Oynatma hızı (0.5x–3x) & ses artırma", "", ShowMediaBoostDialog));
+        entries.Add(new("Komut", "Sayfa Değişiklik Takipçisi", "Fiyat / duyuru / içerik izleyici", "", OpenPageWatcherDialog));
+        entries.Add(new("Komut", "Makaleyi Markdown / Metin Kaydet", "Temiz .md veya .txt dışa aktar", "", () => _ = ExportActiveArticleMarkdownAsync()));
+        entries.Add(new("Komut", "Sayfayı Türkçeye Çevir", "Chrome tarzı yerinde çeviri", "", () => _ = TranslateActiveTabAsync("tr")));
+        entries.Add(new("Komut", "Okuyucu Modu", "Reklamsız temiz okuma görünümü", "Ctrl+Alt+R", () => { if (_activeTab is not null) _ = _activeTab.ToggleReaderModeAsync(); }));
+        entries.Add(new("Komut", "Bölünmüş Ekran (Split View)", "İki siteyi yan yana aç", "Ctrl+Shift+X", () => _ = ToggleSplitViewAsync()));
+        entries.Add(new("Komut", "Dikey Sekmeler", "Sekme çubuğunu sola al / üste al", "Ctrl+Shift+V", ToggleVerticalTabs));
+        entries.Add(new("Komut", "Temayı Değiştir (Koyu / Aydınlık)", "Tarayıcı arayüz teması", "", ToggleThemeQuick));
+        entries.Add(new("Komut", "Yer İmleri Yöneticisi", "Klasörler ve sürükle-bırak düzenleyici", "Ctrl+Shift+O", OpenBookmarkManager));
+        entries.Add(new("Komut", "Eklentiler ve Mağaza", "Chrome Web Store / Edge Add-ons", "Ctrl+Shift+E", OpenExtensionsDialog));
+        entries.Add(new("Komut", "RAM Optimize Et", "Arka plan sekmelerini uyut ve bellek boşalt", "", () => _ = OptimizeRamNowAsync()));
+        entries.Add(new("Komut", "Görev Yöneticisi", "Sekme bellek kullanımları", "Shift+Esc", OpenTaskManager));
+        entries.Add(new("Komut", "Ekran Görüntüsü Al", "Görünür alan veya tam sayfa", "Ctrl+Shift+S", ShowScreenshotMenu));
+        entries.Add(new("Komut", "Tarama Verilerini Temizle", "Geçmiş, önbellek ve çerezler", "Ctrl+Shift+Del", OpenClearBrowsingDataDialog));
+        entries.Add(new("Komut", "Ayarlar", "Tüm tarayıcı ayarları", "Ctrl+,", OpenSettings));
+
+        // 2. Open Tabs
+        foreach (var t in _tabs)
+        {
+            var tab = t;
+            entries.Add(new("Sekme", string.IsNullOrWhiteSpace(tab.Title) ? "Yeni Sekme" : tab.Title, tab.Url, "", () => _ = SwitchToTabAsync(tab)));
+        }
+
+        // 3. Bookmarks (flattened recursively)
+        void CollectBookmarks(IEnumerable<BookmarkItem> list)
+        {
+            foreach (var b in list)
+            {
+                if (b.IsFolder) CollectBookmarks(b.Children);
+                else if (!string.IsNullOrWhiteSpace(b.Url))
+                {
+                    var u = b.Url;
+                    entries.Add(new("Yer İmi", b.Name, u, "", () => _ = NavigateActiveAsync(u)));
+                }
+            }
+        }
+        CollectBookmarks(_ctx.Bookmarks);
+
+        // 4. Recent History
+        foreach (var h in _ctx.History.Take(25))
+        {
+            var u = h.Url;
+            entries.Add(new("Geçmiş", string.IsNullOrWhiteSpace(h.Title) ? u : h.Title, u, "", () => _ = NavigateActiveAsync(u)));
+        }
+
+        var palette = new CommandPalettePopup(this, _palette, entries);
+        palette.Show(this);
     }
 
     private void UpdateMediaBadge()
@@ -3775,6 +3964,61 @@ public sealed class MainForm : Form
             Assert(gtParsed.Ok && gtParsed.Translated == "Merhaba dünya" && gtParsed.DetectedSourceLang == "en" &&
                    batchSplit is { Length: 2 } && batchSplit[0] == "Birinci" && batchSplit[1] == "İkinci" && ctxPruneOk,
                 "TranslationService parser/batcher & ContextMenu empty-submenu filter verified");
+
+            // 14. Test v5.1.0 Productivity Suite (Offline QR, PageWatcher, CommandPalette, MediaBoost, Cookie/ForceDark)
+            var qrMatrix = QrCodeGenerator.Encode("https://github.com/edizdar/ED-Browser");
+            using var qrBmp = QrCodeGenerator.RenderBitmap("https://github.com/edizdar/ED-Browser", 4, 2);
+            Assert(qrMatrix.GetLength(0) >= 25 && qrBmp.Width > 100 && qrBmp.Height == qrBmp.Width,
+                $"QrCodeGenerator encodes & renders offline QR cleanly ({qrMatrix.GetLength(0)}x{qrMatrix.GetLength(0)})");
+
+            var (h1, snip1) = PageWatcherService.ExtractNormalizedSignature("<html><script>var x=1;</script><body><h1>Fiyat: 999 TL</h1></body></html>");
+            var (h2, _) = PageWatcherService.ExtractNormalizedSignature("<html><script>var x=2;</script><body><h1>Fiyat: 899 TL</h1></body></html>");
+            Assert(!string.IsNullOrEmpty(h1) && h1 != h2 && snip1.Contains("999 TL"),
+                "PageWatcherService normalizes HTML and detects content changes accurately");
+
+            using (var cp = new CommandPalettePopup(null, ThemeService.Dark, new List<CommandPaletteEntry>
+            {
+                new("Komut", "VPN & Gizlilik Kalkanı", "Ücretsiz VPN", "", () => { }),
+                new("Sekme", "GitHub", "https://github.com", "", () => { })
+            }, enableAutoDismiss: false))
+            {
+                cp.Location = new Point(-32000, -32000);
+                cp.Show();
+                cp.ApplyFilter("vpn");
+                Application.DoEvents();
+                Assert(cp.Visible && cp.VisibleResultCount == 1, "CommandPalettePopup renders & filters commands cleanly");
+                cp.SafeClose();
+            }
+
+            using (var qrDlg = new QrCodePopup("GitHub", "https://github.com/edizdar/ED-Browser", ThemeService.Dark))
+            {
+                qrDlg.StartPosition = FormStartPosition.Manual;
+                qrDlg.Location = new Point(-32000, -32000);
+                qrDlg.Show();
+                Application.DoEvents();
+                Assert(qrDlg.Visible, "QrCodePopup renders cleanly");
+                qrDlg.Close();
+            }
+
+            using (var mbDlg = new MediaBoostPopup(1.5, 200, ThemeService.Dark, (_, _) => { }))
+            {
+                mbDlg.StartPosition = FormStartPosition.Manual;
+                mbDlg.Location = new Point(-32000, -32000);
+                mbDlg.Show();
+                Application.DoEvents();
+                Assert(mbDlg.Visible, "MediaBoostPopup renders cleanly");
+                mbDlg.Close();
+            }
+
+            using (var pwDlg = new PageWatcherDialog(dummyCtx.PageWatcher, ThemeService.Dark, "Test", "https://example.com", _ => { }))
+            {
+                pwDlg.StartPosition = FormStartPosition.Manual;
+                pwDlg.Location = new Point(-32000, -32000);
+                pwDlg.Show();
+                Application.DoEvents();
+                Assert(pwDlg.Visible, "PageWatcherDialog renders cleanly");
+                pwDlg.Close();
+            }
 
             dummyCtx.Favicons.Dispose();
             dummyCtx.VpnRouter.Dispose();

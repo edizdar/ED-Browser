@@ -402,6 +402,11 @@ public sealed class VpnPrivacyPopup : Form
             _ctx.Storage.SaveSettings(_ctx.Settings);
             _onSettingsChanged();
         });
+        (_, ay) = AddToggleRow(_advancedPanel, "Otomatik Çerez Penceresi Engelleyici", s.AutoHideCookieBanners, ay, padX, innerW, S, v =>
+        {
+            _ctx.Settings.AutoHideCookieBanners = v;
+            _ctx.Storage.SaveSettings(_ctx.Settings);
+        });
         (_, ay) = AddToggleRow(_advancedPanel, "HTTPS-Only (Otomatik HTTPS)", s.HttpsOnlyMode, ay, padX, innerW, S, v =>
         {
             _ctx.Settings.HttpsOnlyMode = v;

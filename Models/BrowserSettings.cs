@@ -50,7 +50,7 @@ public sealed class SavedSession
 
 public sealed class BrowserSettings
 {
-    public string Version { get; set; } = "5.0.5";
+    public string Version { get; set; } = "5.1.0";
     public string HomePage { get; set; } = "https://www.google.com";
     public string SearchEngine { get; set; } = "https://www.google.com/search?q=";
     public BrowserTheme Theme { get; set; } = BrowserTheme.Dark;
@@ -91,5 +91,8 @@ public sealed class BrowserSettings
     public bool StripTrackingParams { get; set; } = true;
     public bool SendGpcAndDnt { get; set; } = true;
     public bool FingerprintProtection { get; set; } = true;
+    public bool AutoHideCookieBanners { get; set; } = true;
+    public bool ForceDarkAllSites { get; set; } = false;
+    public List<string> ForceDarkHosts { get; set; } = new();
     public bool ClearDataOnExit { get; set; } = false;
 }
