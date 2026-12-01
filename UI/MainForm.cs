@@ -92,6 +92,10 @@ public sealed class MainForm : Form
     private readonly ModernButton _translateLangBtn;
     private readonly IconButton _translateDismissBtn;
     private bool _translateBannerDismissed;
+    private readonly Panel _mobileBanner;
+    private readonly Label _mobileBannerText;
+    private readonly ModernButton _mobileDeviceBtn;
+    private readonly ModernButton _mobileExitBtn;
 
     private readonly ModernCardPanel _findBar;
     private readonly RoundedTextBox _findInput;
@@ -936,6 +940,59 @@ public sealed class MainForm : Form
         _translateBanner.Controls.Add(_translateRestoreBtn);
         _translateBanner.Controls.Add(_translateDismissBtn);
 
+        // Mobile Emulation Top Banner (1-click device switch & exit to Desktop)
+        _mobileBanner = new Panel
+        {
+            Dock = DockStyle.Top,
+            Height = 38,
+            Visible = false,
+            Padding = new Padding(14, 5, 14, 5)
+        };
+        _mobileBannerText = new Label
+        {
+            Dock = DockStyle.Fill,
+            Text = "Telefon Modu Aktif",
+            Font = new Font("Segoe UI", 8.75f, FontStyle.Bold),
+            TextAlign = ContentAlignment.MiddleLeft,
+            UseMnemonic = false
+        };
+        _mobileExitBtn = new ModernButton
+        {
+            Text = "Masaüstüne Dön",
+            Primary = true,
+            Dock = DockStyle.Right,
+            Width = 136,
+            Height = 28
+        };
+        _mobileExitBtn.FitWidthToText(124, 22);
+        _mobileExitBtn.Click += async (_, _) => await ApplyMobileProfileAsync(null);
+
+        _mobileDeviceBtn = new ModernButton
+        {
+            Text = "Cihaz Değiştir ▾",
+            Dock = DockStyle.Right,
+            Width = 122,
+            Height = 28
+        };
+        _mobileDeviceBtn.FitWidthToText(110, 22);
+        _mobileDeviceBtn.Click += (_, _) =>
+        {
+            var m = new ContextMenuStrip { Renderer = new ModernMenuRenderer(_palette), ShowImageMargin = false, Padding = new Padding(4) };
+            foreach (var pr in MobileDeviceProfile.AllPresets)
+            {
+                var p = pr;
+                bool cur = _activeTab?.ActiveMobileProfile?.Id == p.Id;
+                m.Items.Add(cur ? $"✓ {p.DisplayName}" : p.DisplayName, null, (_, _) => _ = ApplyMobileProfileAsync(p));
+            }
+            var r = _mobileDeviceBtn.RectangleToScreen(_mobileDeviceBtn.ClientRectangle);
+            m.Show(new Point(r.Left, r.Bottom + 4));
+        };
+
+        _mobileBanner.Controls.Add(_mobileBannerText);
+        _mobileBanner.Controls.Add(_mobileDeviceBtn);
+        _mobileBanner.Controls.Add(new Panel { Dock = DockStyle.Right, Width = 6 });
+        _mobileBanner.Controls.Add(_mobileExitBtn);
+
         // Optional Opera/Yandex-Style Left Quick-Access Sidebar
         _leftSidebar = new Panel
         {
@@ -987,6 +1044,7 @@ public sealed class MainForm : Form
         Controls.Add(_devToolsPanel);
         Controls.Add(_sidePanel);
         Controls.Add(_pwBanner);
+        Controls.Add(_mobileBanner);
         Controls.Add(_translateBanner);
         Controls.Add(_extInstallBanner);
         Controls.Add(_updateBanner);
@@ -2180,6 +2238,7 @@ public sealed class MainForm : Form
         {
             _translateBanner.Visible = false;
         }
+        SyncMobileBanner();
     }
 
     private void ShowTranslateLanguageMenu(Control anchor)
@@ -2734,6 +2793,11 @@ public sealed class MainForm : Form
         _translateDismissBtn.HoverBg = _palette.HoverBg;
         _translateDismissBtn.IconColor = _palette.TextMuted;
 
+        _mobileBanner.BackColor = _palette.ElevatedBg;
+        _mobileBannerText.ForeColor = _palette.Green;
+        _mobileDeviceBtn.ApplyTheme(_palette);
+        _mobileExitBtn.ApplyTheme(_palette);
+
         _leftSidebar.BackColor = _palette.SurfaceBg;
         foreach (var sb in _sidebarButtons)
         {
@@ -3015,6 +3079,10 @@ public sealed class MainForm : Form
         }
 
         menu.Items.Add(new ToolStripSeparator());
+        if (_activeTab?.IsMobileEmulationActive == true)
+        {
+            menu.Items.Add("Masaüstü Görünümüne Dön (Telefon Modundan Çık)", null, (_, _) => _ = ApplyMobileProfileAsync(null));
+        }
         var mobileSub = new ToolStripMenuItem(_activeTab?.IsMobileEmulationActive == true
             ? $"Telefon Modu: {_activeTab.ActiveMobileProfile!.ModelName} ✓"
             : "Telefon Modu — Mobil Görünüm (Ctrl+Shift+M)");
@@ -3052,11 +3120,25 @@ public sealed class MainForm : Form
     {
         if (_activeTab is null || !_activeTab.HasNavigated) return;
         await _activeTab.SetMobileEmulationAsync(profile, reloadAfter: true);
+        SyncMobileBanner();
         RenderTabs();
         if (profile is not null)
             ShowToast("Telefon Modu Aktif", $"{profile.DisplayName} (Gerçek CDP + Touch + Client Hints)");
         else
             ShowToast("Masaüstü Modu", "Sekme masaüstü görünümüne döndürüldü.");
+    }
+
+    private void SyncMobileBanner()
+    {
+        if (_activeTab is { IsMobileEmulationActive: true, ActiveMobileProfile: { } prof })
+        {
+            _mobileBannerText.Text = $"Telefon Modu Aktif: {prof.DisplayName}  (Ctrl+Shift+M)";
+            _mobileBanner.Visible = true;
+        }
+        else
+        {
+            _mobileBanner.Visible = false;
+        }
     }
 
     private bool IsHostForceDark(string host) =>

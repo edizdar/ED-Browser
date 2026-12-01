@@ -2,6 +2,13 @@
 
 ---
 
+## v5.1.2 — Telefon Modu Üst Bilgi Çubuğu (Tek Tıkla Cihaz Değiştir & Masaüstüne Dön)
+- 📱 **Telefon Modu Üst Bilgi Çubuğu (`UI/MainForm.cs`):**
+  - Herhangi bir sekmede Telefon Modu açıldığında sayfanın hemen üstünde belirgin bir şerit belirir: **`Telefon Modu Aktif: <Cihaz>`**, **`Cihaz Değiştir ▾`** ve tek tıkla **`Masaüstüne Dön`** düğmesi. Sekmeler arasında geçişte otomatik güncellenir.
+  - Adres çubuğu solundaki **`🔒` Site Güvenliği** menüsünde Telefon Modu açıkken artık doğrudan üst seviyede **`Masaüstü Görünümüne Dön (Telefon Modundan Çık)`** satırı görünür.
+
+---
+
 ## v5.1.1 — Gerçek Chromium CDP Telefon Modu (Mobil Görünüm + Touch + Client Hints)
 - 📱 **Motor Seviyesinde Gerçek Telefon Modu (`Ctrl+Shift+M` — `UI/BrowserTab.cs`, `UI/MainForm.cs`):**
   - Sıradan tarayıcı eklentileri yalnızca `User-Agent` başlığını değiştirdiği için modern sitelerde (Instagram, TikTok, YouTube Mobile, e-ticaret) başarısız olur. ED Browser artık doğrudan Chromium DevTools Protocol (**CDP**) katmanından 4 sinyali birden gerçek cihaz gibi sunar:
