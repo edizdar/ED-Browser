@@ -405,11 +405,15 @@ public static partial class MediaCastService
         string title,
         CancellationToken ct = default)
     {
+        bool isImage = mediaUrl.Contains("/tab.jpg", StringComparison.OrdinalIgnoreCase) ||
+                       mediaUrl.EndsWith(".jpg", StringComparison.OrdinalIgnoreCase) ||
+                       mediaUrl.EndsWith(".png", StringComparison.OrdinalIgnoreCase);
+        var mime = isImage ? "image/jpeg" : InferMimeType(mediaUrl);
+
         if (device.Protocol == CastProtocol.Chromecast)
-            return await _castV2.LoadMediaAsync(device, mediaUrl, title, InferMimeType(mediaUrl), ct).ConfigureAwait(false);
+            return await _castV2.LoadMediaAsync(device, mediaUrl, title, mime, isImage, ct).ConfigureAwait(false);
 
         const string avUrn = "urn:schemas-upnp-org:service:AVTransport:1";
-        var mime = InferMimeType(mediaUrl);
         var didl = BuildDidlLiteMetadata(mediaUrl, title, mime);
 
         var setUriBody =
@@ -551,7 +555,7 @@ public sealed class ChromecastV2Client
         return (ns, payload);
     }
 
-    public async Task<(bool Ok, string Message)> LoadMediaAsync(CastDevice dev, string mediaUrl, string title, string mimeType, CancellationToken ct)
+    public async Task<(bool Ok, string Message)> LoadMediaAsync(CastDevice dev, string mediaUrl, string title, string mimeType, bool isImage = false, CancellationToken ct = default)
     {
         try
         {
@@ -599,7 +603,7 @@ public sealed class ChromecastV2Client
 
             _lastTransportId = transportId;
 
-            // 3. Connect to app transport & LOAD original-quality stream
+            // 3. Connect to app transport & LOAD original-quality stream or live tab image
             await SendAsync(ssl, "sender-0", transportId, NsConnection, "{\"type\":\"CONNECT\"}", ct).ConfigureAwait(false);
             int loadReq = Interlocked.Increment(ref _reqId);
             var loadPayload = JsonSerializer.Serialize(new
@@ -611,11 +615,11 @@ public sealed class ChromecastV2Client
                 media = new
                 {
                     contentId = mediaUrl,
-                    streamType = "BUFFERED",
+                    streamType = isImage ? "NONE" : "BUFFERED",
                     contentType = mimeType,
                     metadata = new
                     {
-                        metadataType = 0,
+                        metadataType = isImage ? 4 : 0,
                         title = string.IsNullOrWhiteSpace(title) ? "ED Browser Yayını" : title
                     }
                 }
@@ -848,21 +852,33 @@ public sealed class LocalLanCastServer : IDisposable
     private string _upstreamUrl = string.Empty;
     private string _referer = string.Empty;
     private string _title = "ED Browser Yayını";
+    private volatile byte[]? _tabFrameJpeg;
 
     public int Port { get; private set; }
     public string LanIp { get; private set; } = "127.0.0.1";
     public bool IsRunning => Port > 0 && _cts is { IsCancellationRequested: false };
     public string LanPlayerUrl => $"http://{LanIp}:{Port}/";
     public string LanStreamUrl => $"http://{LanIp}:{Port}/stream";
+    public string LanTabImageUrl => $"http://{LanIp}:{Port}/tab.jpg?t={DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}";
+
+    public void UpdateTabFrame(byte[] jpegBytes, string title)
+    {
+        _tabFrameJpeg = jpegBytes;
+        _title = string.IsNullOrWhiteSpace(title) ? "ED Browser Sekme Yayını" : title.Trim();
+        EnsureStarted();
+    }
 
     public void StartOrUpdate(string upstreamMediaUrl, string refererUrl, string title)
     {
-        _upstreamUrl = upstreamMediaUrl.Trim();
+        _upstreamUrl = (upstreamMediaUrl ?? string.Empty).Trim();
         _referer = refererUrl ?? string.Empty;
         _title = string.IsNullOrWhiteSpace(title) ? "ED Browser Yayını" : title.Trim();
+        EnsureStarted();
+    }
 
+    private void EnsureStarted()
+    {
         if (_listener is not null) return;
-
         LanIp = MediaCastService.GetPreferredLanIpAddress();
         _cts = new CancellationTokenSource();
         _listener = new TcpListener(IPAddress.Any, 0);
@@ -913,7 +929,9 @@ public sealed class LocalLanCastServer : IDisposable
                     }
                 }
 
-                if (path.StartsWith("/stream", StringComparison.OrdinalIgnoreCase))
+                if (path.StartsWith("/tab.jpg", StringComparison.OrdinalIgnoreCase))
+                    await ServeTabFrameAsync(ns, ct).ConfigureAwait(false);
+                else if (path.StartsWith("/stream", StringComparison.OrdinalIgnoreCase))
                     await ServeStreamRelayAsync(ns, method == "HEAD", rangeHeader, ct).ConfigureAwait(false);
                 else
                     await ServeMiniPlayerHtmlAsync(ns, ct).ConfigureAwait(false);
@@ -922,10 +940,30 @@ public sealed class LocalLanCastServer : IDisposable
         }
     }
 
+    private async Task ServeTabFrameAsync(NetworkStream ns, CancellationToken ct)
+    {
+        var frame = _tabFrameJpeg;
+        if (frame is null || frame.Length == 0)
+        {
+            var err = Encoding.ASCII.GetBytes("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            await ns.WriteAsync(err, ct).ConfigureAwait(false);
+            return;
+        }
+        var hdr = Encoding.ASCII.GetBytes(
+            $"HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: {frame.Length}\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n");
+        await ns.WriteAsync(hdr, ct).ConfigureAwait(false);
+        await ns.WriteAsync(frame, ct).ConfigureAwait(false);
+        await ns.FlushAsync(ct).ConfigureAwait(false);
+    }
+
     private async Task ServeMiniPlayerHtmlAsync(NetworkStream ns, CancellationToken ct)
     {
         var safeTitle = WebUtility.HtmlEncode(_title);
+        bool hasVideo = !string.IsNullOrWhiteSpace(_upstreamUrl);
         var isHls = _upstreamUrl.Contains(".m3u8", StringComparison.OrdinalIgnoreCase);
+        var mainTag = hasVideo
+            ? "<video id=\"v\" controls autoplay playsinline src=\"/stream\"></video>"
+            : "<img id=\"tabImg\" src=\"/tab.jpg\" style=\"max-width:100%;max-height:calc(100vh - 46px);object-fit:contain;\" />";
         var html = $$"""
             <!DOCTYPE html>
             <html lang="tr">
@@ -944,11 +982,12 @@ public sealed class LocalLanCastServer : IDisposable
             <body>
               <header><span>{{safeTitle}}</span><span class="badge">ED Browser • Orijinal Kalite</span></header>
               <main>
-                <video id="v" controls autoplay playsinline src="/stream"></video>
+                {{mainTag}}
               </main>
               <script>
+                const hasVideo = {{(hasVideo ? "true" : "false")}};
                 const isHls = {{(isHls ? "true" : "false")}};
-                if (isHls) {
+                if (hasVideo && isHls) {
                   const v = document.getElementById('v');
                   if (!v.canPlayType('application/vnd.apple.mpegurl')) {
                     const s = document.createElement('script');
@@ -960,6 +999,11 @@ public sealed class LocalLanCastServer : IDisposable
                     };
                     document.head.appendChild(s);
                   }
+                } else if (!hasVideo) {
+                  setInterval(() => {
+                    const img = document.getElementById('tabImg');
+                    if (img) img.src = '/tab.jpg?t=' + Date.now();
+                  }, 1500);
                 }
               </script>
             </body>

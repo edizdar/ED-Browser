@@ -19,6 +19,8 @@ public sealed class CastToTvDialog : Form
     private readonly string _pageTitle;
     private readonly string _pageUrl;
     private readonly LocalLanCastServer _lanServer;
+    private readonly Func<Task<byte[]?>>? _captureTabJpegAsync;
+    private readonly System.Windows.Forms.Timer _liveMirrorTimer;
     private readonly ComboBox _streamCombo;
     private readonly TextBox _urlBox;
     private readonly CheckBox _useRelayChk;
@@ -31,6 +33,12 @@ public sealed class CastToTvDialog : Form
     private readonly PictureBox _qrBox;
     private Bitmap? _qrBmp;
     private List<CastDevice> _devices = new();
+    private CastDevice? _activeMirrorDevice;
+    private bool _mirrorWholeScreen;
+    private bool _mirrorTickBusy;
+
+    private const string ModeFullScreen = "🖥️ Tüm Bilgisayar Ekranını Yayınla (Masaüstü Yansıtma)";
+    private const string ModeActiveTab = "🌐 Açık Tarayıcı Sekmesini Yayınla";
 
     public CastToTvDialog(
         ThemePalette palette,
@@ -38,12 +46,17 @@ public sealed class CastToTvDialog : Form
         string pageUrl,
         IReadOnlyList<string> detectedStreams,
         LocalLanCastServer sharedLanServer,
-        bool autoScanOnShow = true)
+        bool autoScanOnShow = true,
+        Func<Task<byte[]?>>? captureTabJpegAsync = null)
     {
         _p = palette;
         _pageTitle = string.IsNullOrWhiteSpace(pageTitle) ? "ED Browser Yayını" : pageTitle;
         _pageUrl = pageUrl ?? string.Empty;
         _lanServer = sharedLanServer;
+        _captureTabJpegAsync = captureTabJpegAsync;
+
+        _liveMirrorTimer = new System.Windows.Forms.Timer { Interval = 1200 };
+        _liveMirrorTimer.Tick += async (_, _) => await PushLiveMirrorFrameAsync();
 
         Text = "TV'ye / Android'e Yayınla — Chromecast · DLNA · Miracast · Yerel Ağ";
         Size = new Size(760, 585);
@@ -61,8 +74,8 @@ public sealed class CastToTvDialog : Form
         int fullW = ClientSize.Width - pad * 2;
         int y = 12;
 
-        // ── 1. Video Stream Selection ─────────────────────────────────────────────
-        Controls.Add(MakeHeader("1. Yayınlanacak Video Akışı (Orijinal Kalite — Sıkıştırmasız)", pad, y, fullW));
+        // ── 1. Source Selection (Full Screen / Active Tab / Detected Video) ───────
+        Controls.Add(MakeHeader("1. Yayın Kaynağı (Tüm Ekran · Açık Sekme · Orijinal Kalite Video)", pad, y, fullW));
         y += 22;
 
         _streamCombo = new ComboBox
@@ -75,22 +88,16 @@ public sealed class CastToTvDialog : Form
             Font = new Font("Segoe UI", 8.5f),
             FlatStyle = FlatStyle.Flat
         };
-        if (detectedStreams.Count > 0)
-        {
-            foreach (var u in detectedStreams)
-                _streamCombo.Items.Add(u);
-            _streamCombo.SelectedIndex = 0;
-        }
-        else
-        {
-            _streamCombo.Items.Add("— Sayfada doğrudan video akışı bulunamadı (aşağıya .mp4/.m3u8 adresi yapıştırabilirsin) —");
-            _streamCombo.SelectedIndex = 0;
-        }
+        foreach (var u in detectedStreams)
+            _streamCombo.Items.Add(u);
+        _streamCombo.Items.Add(ModeFullScreen);
+        _streamCombo.Items.Add(ModeActiveTab);
+        _streamCombo.SelectedIndex = 0;
+
         _streamCombo.SelectedIndexChanged += (_, _) =>
         {
             var sel = _streamCombo.SelectedItem?.ToString() ?? "";
-            if (sel.StartsWith("http", StringComparison.OrdinalIgnoreCase))
-                _urlBox.Text = sel;
+            _urlBox.Text = sel.StartsWith("http", StringComparison.OrdinalIgnoreCase) ? sel : "";
         };
         Controls.Add(_streamCombo);
         y += 32;
@@ -103,7 +110,7 @@ public sealed class CastToTvDialog : Form
             ForeColor = _p.TextPrimary,
             BorderStyle = BorderStyle.FixedSingle,
             Font = new Font("Segoe UI", 8.5f),
-            PlaceholderText = "Doğrudan video adresi (.mp4, .m3u8, .webm) yapıştır…",
+            PlaceholderText = "İsteğe bağlı: Doğrudan video adresi (.mp4, .m3u8) yapıştır (boşsa yukarıdaki kaynak yayınlanır)…",
             Text = detectedStreams.Count > 0 ? detectedStreams[0] : ""
         };
         Controls.Add(_urlBox);
@@ -225,7 +232,7 @@ public sealed class CastToTvDialog : Form
             Size = new Size(rightW, 32)
         };
         _lanStartBtn.ApplyTheme(_p);
-        _lanStartBtn.Click += (_, _) => StartLanMiniPlayer();
+        _lanStartBtn.Click += async (_, _) => await StartLanMiniPlayerAsync();
         Controls.Add(_lanStartBtn);
 
         var tipLbl = new Label
@@ -257,8 +264,7 @@ public sealed class CastToTvDialog : Form
         {
             Shown += async (_, _) =>
             {
-                if (!string.IsNullOrWhiteSpace(_urlBox.Text))
-                    StartLanMiniPlayer();
+                await StartLanMiniPlayerAsync();
                 await ScanDevicesAsync();
             };
         }
@@ -320,62 +326,169 @@ public sealed class CastToTvDialog : Form
         }
     }
 
-    private void StartLanMiniPlayer()
+    private static byte[]? CapturePrimaryScreenJpeg()
+    {
+        try
+        {
+            var bounds = Screen.PrimaryScreen?.Bounds ?? new Rectangle(0, 0, 1280, 720);
+            using var bmp = new Bitmap(bounds.Width, bounds.Height);
+            using (var g = Graphics.FromImage(bmp))
+                g.CopyFromScreen(bounds.Location, Point.Empty, bounds.Size);
+
+            using var ms = new MemoryStream();
+            var jpgCodec = System.Drawing.Imaging.ImageCodecInfo.GetImageEncoders()
+                .FirstOrDefault(c => c.FormatID == System.Drawing.Imaging.ImageFormat.Jpeg.Guid);
+            if (jpgCodec is not null)
+            {
+                using var ep = new System.Drawing.Imaging.EncoderParameters(1);
+                ep.Param[0] = new System.Drawing.Imaging.EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 82L);
+                bmp.Save(ms, jpgCodec, ep);
+            }
+            else
+            {
+                bmp.Save(ms, System.Drawing.Imaging.ImageFormat.Jpeg);
+            }
+            return ms.ToArray();
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private async Task<byte[]?> CaptureSelectedFrameAsync(bool wholeScreen)
+    {
+        if (!wholeScreen && _captureTabJpegAsync is not null)
+        {
+            var tabBytes = await _captureTabJpegAsync();
+            if (tabBytes is { Length: > 0 })
+                return tabBytes;
+        }
+        return CapturePrimaryScreenJpeg();
+    }
+
+    private async Task PushLiveMirrorFrameAsync()
+    {
+        if (_mirrorTickBusy || IsDisposed) return;
+        _mirrorTickBusy = true;
+        try
+        {
+            var frame = await CaptureSelectedFrameAsync(_mirrorWholeScreen);
+            if (frame is null || IsDisposed) return;
+            _lanServer.UpdateTabFrame(frame, _mirrorWholeScreen ? "ED Browser — Tüm Ekran" : _pageTitle);
+            if (_activeMirrorDevice is not null)
+            {
+                _ = await MediaCastService.CastUrlToDeviceAsync(_activeMirrorDevice, _lanServer.LanTabImageUrl, _pageTitle);
+            }
+        }
+        catch { }
+        finally
+        {
+            _mirrorTickBusy = false;
+        }
+    }
+
+    private async Task StartLanMiniPlayerAsync()
     {
         var mediaUrl = _urlBox.Text.Trim();
-        if (string.IsNullOrWhiteSpace(mediaUrl) || !mediaUrl.StartsWith("http", StringComparison.OrdinalIgnoreCase))
+        var selectedMode = _streamCombo.SelectedItem?.ToString() ?? "";
+
+        if (!string.IsNullOrWhiteSpace(mediaUrl) && mediaUrl.StartsWith("http", StringComparison.OrdinalIgnoreCase))
         {
-            _statusLbl.ForeColor = _p.Red;
-            _statusLbl.Text = "Yayın için geçerli bir video adresi (.mp4 / .m3u8) gerekli.";
-            return;
+            _liveMirrorTimer.Stop();
+            _activeMirrorDevice = null;
+            _lanServer.StartOrUpdate(mediaUrl, _pageUrl, _pageTitle);
+        }
+        else
+        {
+            _mirrorWholeScreen = selectedMode != ModeActiveTab;
+            var frame = await CaptureSelectedFrameAsync(_mirrorWholeScreen);
+            if (IsDisposed) return;
+            if (frame is not null)
+            {
+                _lanServer.StartOrUpdate("", _pageUrl, _mirrorWholeScreen ? "ED Browser — Tüm Ekran" : _pageTitle);
+                _lanServer.UpdateTabFrame(frame, _mirrorWholeScreen ? "ED Browser — Tüm Ekran" : _pageTitle);
+                _liveMirrorTimer.Start();
+            }
         }
 
-        _lanServer.StartOrUpdate(mediaUrl, _pageUrl, _pageTitle);
         _lanUrlBox.Text = _lanServer.LanPlayerUrl;
-
         _qrBmp?.Dispose();
         _qrBmp = QrCodeGenerator.RenderBitmap(_lanServer.LanPlayerUrl, pixelsPerModule: 5, quietZoneModules: 3);
         _qrBox.Image = _qrBmp;
 
         _statusLbl.ForeColor = _p.Green;
-        _statusLbl.Text = $"Yerel ağ yayını hazır: {_lanServer.LanPlayerUrl} (Orijinal kalite, sıkıştırmasız)";
+        _statusLbl.Text = $"Yerel ağ yayını hazır: {_lanServer.LanPlayerUrl}";
     }
 
     private async Task CastToSelectedDeviceAsync()
     {
-        var mediaUrl = _urlBox.Text.Trim();
-        if (string.IsNullOrWhiteSpace(mediaUrl) || !mediaUrl.StartsWith("http", StringComparison.OrdinalIgnoreCase))
-        {
-            _statusLbl.ForeColor = _p.Red;
-            _statusLbl.Text = "Önce bir video oynatın veya geçerli bir video akış URL'si girin.";
-            return;
-        }
-
         if (_deviceList.SelectedIndex < 0 || _deviceList.SelectedIndex >= _devices.Count)
         {
             _statusLbl.ForeColor = _p.Red;
-            _statusLbl.Text = "Listeden bir TV seçin (veya sağdaki QR kod ile Android TV/telefona aktarın).";
+            _statusLbl.Text = "Listeden bir TV seçin (ör. [Chromecast] Android TV) veya sağdaki QR'ı kullanın.";
             return;
         }
 
         var dev = _devices[_deviceList.SelectedIndex];
-        string targetUrl = mediaUrl;
-        if (_useRelayChk.Checked)
-        {
-            _lanServer.StartOrUpdate(mediaUrl, _pageUrl, _pageTitle);
-            targetUrl = _lanServer.LanStreamUrl;
-            _lanUrlBox.Text = _lanServer.LanPlayerUrl;
-        }
+        var mediaUrl = _urlBox.Text.Trim();
+        var selectedMode = _streamCombo.SelectedItem?.ToString() ?? "";
 
         _castBtn.Enabled = false;
-        _statusLbl.ForeColor = _p.Accent;
-        _statusLbl.Text = $"Orijinal kalite akış gönderiliyor → {dev.FriendlyName}…";
         try
         {
+            string targetUrl;
+            bool isScreenMirror = string.IsNullOrWhiteSpace(mediaUrl) || !mediaUrl.StartsWith("http", StringComparison.OrdinalIgnoreCase);
+
+            if (isScreenMirror)
+            {
+                _mirrorWholeScreen = selectedMode != ModeActiveTab;
+                _statusLbl.ForeColor = _p.Accent;
+                _statusLbl.Text = _mirrorWholeScreen
+                    ? $"Tüm ekran yakalanıp gönderiliyor → {dev.FriendlyName}…"
+                    : $"Açık sekme yakalanıp gönderiliyor → {dev.FriendlyName}…";
+
+                var frame = await CaptureSelectedFrameAsync(_mirrorWholeScreen);
+                if (IsDisposed) return;
+                if (frame is null || frame.Length == 0)
+                {
+                    _statusLbl.ForeColor = _p.Red;
+                    _statusLbl.Text = "Ekran görüntüsü alınamadı.";
+                    return;
+                }
+
+                _lanServer.StartOrUpdate("", _pageUrl, _mirrorWholeScreen ? "ED Browser — Tüm Ekran" : _pageTitle);
+                _lanServer.UpdateTabFrame(frame, _mirrorWholeScreen ? "ED Browser — Tüm Ekran" : _pageTitle);
+                _lanUrlBox.Text = _lanServer.LanPlayerUrl;
+                targetUrl = _lanServer.LanTabImageUrl;
+                _activeMirrorDevice = dev;
+            }
+            else
+            {
+                _liveMirrorTimer.Stop();
+                _activeMirrorDevice = null;
+                targetUrl = mediaUrl;
+                if (_useRelayChk.Checked)
+                {
+                    _lanServer.StartOrUpdate(mediaUrl, _pageUrl, _pageTitle);
+                    targetUrl = _lanServer.LanStreamUrl;
+                    _lanUrlBox.Text = _lanServer.LanPlayerUrl;
+                }
+                _statusLbl.ForeColor = _p.Accent;
+                _statusLbl.Text = $"Orijinal kalite video gönderiliyor → {dev.FriendlyName}…";
+            }
+
             var (ok, msg) = await MediaCastService.CastUrlToDeviceAsync(dev, targetUrl, _pageTitle);
             if (IsDisposed) return;
             _statusLbl.ForeColor = ok ? _p.Green : _p.Red;
-            _statusLbl.Text = msg;
+            _statusLbl.Text = ok && isScreenMirror
+                ? $"Canlı ekran yayını aktif → {dev.FriendlyName} (Durdurmak için 'Durdur'a tıkla)"
+                : msg;
+
+            if (ok && isScreenMirror)
+                _liveMirrorTimer.Start();
+            else if (!ok)
+                _activeMirrorDevice = null;
         }
         finally
         {
@@ -385,6 +498,11 @@ public sealed class CastToTvDialog : Form
 
     private async Task SendRemoteAsync(string action)
     {
+        if (action == "Stop")
+        {
+            _liveMirrorTimer.Stop();
+            _activeMirrorDevice = null;
+        }
         if (_deviceList.SelectedIndex < 0 || _deviceList.SelectedIndex >= _devices.Count) return;
         var dev = _devices[_deviceList.SelectedIndex];
         bool ok = await MediaCastService.SendTransportCommandAsync(dev, action);
@@ -421,7 +539,11 @@ public sealed class CastToTvDialog : Form
     protected override void Dispose(bool disposing)
     {
         if (disposing)
+        {
+            _liveMirrorTimer.Stop();
+            _liveMirrorTimer.Dispose();
             _qrBmp?.Dispose();
+        }
         base.Dispose(disposing);
     }
 }

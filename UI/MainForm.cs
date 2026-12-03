@@ -3174,7 +3174,9 @@ public sealed class MainForm : Form
             _activeTab?.Title ?? "ED Browser Yayını",
             _activeTab?.Url ?? "",
             detected,
-            _ctx.LanCastServer);
+            _ctx.LanCastServer,
+            autoScanOnShow: true,
+            captureTabJpegAsync: _activeTab is not null ? _activeTab.CaptureVisibleViewportJpegAsync : null);
         dlg.ShowDialog(this);
     }
 

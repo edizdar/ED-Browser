@@ -2,6 +2,13 @@
 
 ---
 
+## v5.2.3 — Tüm Bilgisayar Ekranı & Açık Sekme Canlı Yansıtma (Chromecast / Android TV / QR)
+- 🖥️ **Tüm Masaüstü Ekranı & Açık Sekme Canlı Yayını (`UI/CastToTvDialog.cs`, `Services/MediaCastService.cs`):**
+  - Artık video olmayan sayfalarda bile (`google.com`, sunum, haber vb.) "önce video oynatın" uyarısı vermeden doğrudan **`🖥️ Tüm Bilgisayar Ekranını Yayınla`** veya **`🌐 Açık Tarayıcı Sekmesini Yayınla`** seçilerek tek tıkla **Chromecast / Android TV**'ye bağlanılır ve ekran canlı yansıtılır.
+  - Sağdaki **Yerel Ağ QR Oynatıcısı** da hem video akışını hem canlı tüm ekran / sekme yansıtmasını otomatik destekler.
+
+---
+
 ## v5.2.2 — Gerçek Chromecast / Android TV (mDNS + CastV2 :8009), Çoklu Ağ Bağdaştırıcısı & Miracast
 - 📡 **Gerçek Chromecast / Android TV Desteği (`Services/MediaCastService.cs` — `ChromecastV2Client`):**
   - `_googlecast._tcp.local` (mDNS `224.0.0.251:5353`) üzerinden aynı ağdaki tüm **Chromecast / Android TV / Google TV** cihazlarını otomatik bulur (`[Chromecast]` etiketiyle).

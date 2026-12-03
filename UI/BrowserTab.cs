@@ -1648,6 +1648,21 @@ public sealed class BrowserTab : IDisposable
             JsonSerializer.Serialize(mouseTouchObj));
     }
 
+    public async Task<byte[]?> CaptureVisibleViewportJpegAsync()
+    {
+        if (WebView?.CoreWebView2 is null) return null;
+        try
+        {
+            using var ms = new MemoryStream();
+            await WebView.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Jpeg, ms);
+            return ms.ToArray();
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     public async Task<List<string>> DetectPageVideoUrlsAsync()
     {
         var results = new List<string>();
