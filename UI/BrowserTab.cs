@@ -46,6 +46,7 @@ public sealed class BrowserTab : IDisposable
     public int VolumeBoostPercent { get; private set; } = 100;
     public MobileDeviceProfile? ActiveMobileProfile { get; private set; }
     public bool IsMobileEmulationActive => ActiveMobileProfile is not null;
+    private readonly List<string> _detectedMediaStreams = new();
 
     private bool _disposed;
 
@@ -68,6 +69,7 @@ public sealed class BrowserTab : IDisposable
     public event Action? QrCodeRequested;
     public event Action? ExportMarkdownRequested;
     public event Action? ToggleMobileModeRequested;
+    public event Action? CastToTvRequested;
     public event Action<string>? TranslatePageRequested;
     public event Action? RestoreOriginalLanguageRequested;
     public event Action<string, string>? TranslateSelectionRequested;
@@ -347,11 +349,37 @@ public sealed class BrowserTab : IDisposable
         {
             e.Response = WebView!.CoreWebView2.Environment.CreateWebResourceResponse(
                 Stream.Null, 204, "Image Blocked", "");
+            return;
         }
+
+        // Capture direct media stream URLs (.m3u8, .mp4, .webm, etc.) for lossless TV/Android Cast
+        if (IsCastableMediaUrl(reqUrl, e.ResourceContext))
+        {
+            lock (_detectedMediaStreams)
+            {
+                if (!_detectedMediaStreams.Contains(reqUrl, StringComparer.OrdinalIgnoreCase))
+                {
+                    _detectedMediaStreams.Insert(0, reqUrl);
+                    if (_detectedMediaStreams.Count > 12)
+                        _detectedMediaStreams.RemoveAt(_detectedMediaStreams.Count - 1);
+                }
+            }
+        }
+    }
+
+    private static bool IsCastableMediaUrl(string url, CoreWebView2WebResourceContext ctx)
+    {
+        if (string.IsNullOrWhiteSpace(url) || !url.StartsWith("http", StringComparison.OrdinalIgnoreCase))
+            return false;
+        var lower = url.ToLowerInvariant();
+        if (lower.Contains(".m3u8") || lower.Contains(".mp4") || lower.Contains(".webm") || lower.Contains(".mkv") || lower.Contains(".mov"))
+            return !lower.Contains(".ts?") && !lower.EndsWith(".ts");
+        return ctx == CoreWebView2WebResourceContext.Media;
     }
 
     private void OnNavigationStarting(object? sender, CoreWebView2NavigationStartingEventArgs e)
     {
+        lock (_detectedMediaStreams) _detectedMediaStreams.Clear();
         if (Uri.TryCreate(e.Uri, UriKind.Absolute, out var rawUri))
         {
             if (_ctx.Settings.HttpsOnlyMode &&
@@ -735,6 +763,7 @@ public sealed class BrowserTab : IDisposable
         e.MenuItems.Add(MakeCmd("PDF Olarak Kaydet", () => PrintToPdfRequested?.Invoke()));
         e.MenuItems.Add(MakeCmd("Makaleyi Markdown / Metin Kaydet", () => ExportMarkdownRequested?.Invoke()));
         e.MenuItems.Add(MakeCmd("Telefona Gönder (QR Kod)", () => QrCodeRequested?.Invoke()));
+        e.MenuItems.Add(MakeCmd("TV'ye / Android'e Yayınla (Kalite Kayıpsız)", () => CastToTvRequested?.Invoke()));
         e.MenuItems.Add(MakeCmd(IsMobileEmulationActive ? "Masaüstü Görünümüne Dön (Ctrl+Shift+M)" : "Telefon Moduna Geç — Mobil Görünüm (Ctrl+Shift+M)", () => ToggleMobileModeRequested?.Invoke()));
         e.MenuItems.Add(MakeCmd("Ekran Görüntüsü Al (Ctrl+Shift+S)", () => ScreenshotRequested?.Invoke()));
         e.MenuItems.Add(MakeCmd(IsReaderMode ? "Okuyucu Modundan Çık" : "Okuyucu Modu (Ctrl+Alt+R)", () => ReaderModeRequested?.Invoke()));
@@ -1617,6 +1646,44 @@ public sealed class BrowserTab : IDisposable
             JsonSerializer.Serialize(metricsObj),
             JsonSerializer.Serialize(touchObj),
             JsonSerializer.Serialize(mouseTouchObj));
+    }
+
+    public async Task<List<string>> DetectPageVideoUrlsAsync()
+    {
+        var results = new List<string>();
+        lock (_detectedMediaStreams)
+            results.AddRange(_detectedMediaStreams);
+
+        if (WebView?.CoreWebView2 is not null)
+        {
+            const string js = """
+                (function() {
+                    const out = [];
+                    document.querySelectorAll('video, video source').forEach(el => {
+                        const u = el.currentSrc || el.src || '';
+                        if (u && /^https?:\/\//i.test(u) && !out.includes(u)) out.push(u);
+                    });
+                    return JSON.stringify(out);
+                })();
+                """;
+            try
+            {
+                var raw = await WebView.CoreWebView2.ExecuteScriptAsync(js);
+                var inner = JsonSerializer.Deserialize<string>(raw);
+                if (!string.IsNullOrWhiteSpace(inner))
+                {
+                    var domUrls = JsonSerializer.Deserialize<List<string>>(inner);
+                    if (domUrls is not null)
+                    {
+                        foreach (var u in domUrls)
+                            if (!results.Contains(u, StringComparer.OrdinalIgnoreCase))
+                                results.Insert(0, u);
+                    }
+                }
+            }
+            catch { }
+        }
+        return results;
     }
 
     public void Dispose()

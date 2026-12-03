@@ -111,6 +111,7 @@ internal static class Program
         finally
         {
             context.VpnRouter.Dispose();
+            context.LanCastServer.Dispose();
             context.Favicons.Dispose();
         }
     }

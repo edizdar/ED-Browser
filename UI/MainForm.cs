@@ -1253,6 +1253,7 @@ public sealed class MainForm : Form
         PrintToPdf = () => _ = SaveActivePageAsPdfAsync(),
         ExportMarkdown = () => _ = ExportActiveArticleMarkdownAsync(),
         ShowQrCode = ShowQrCodeDialog,
+        OpenCastToTv = () => _ = ShowCastToTvDialogAsync(),
         OpenMediaBoost = ShowMediaBoostDialog,
         ToggleForceDarkSite = () => _ = ToggleForceDarkCurrentSiteAsync(),
         ToggleMobileMode = () => _ = ToggleMobileModeQuickAsync(),
@@ -1293,6 +1294,7 @@ public sealed class MainForm : Form
         tab.QrCodeRequested += () => BeginInvoke(ShowQrCodeDialog);
         tab.ExportMarkdownRequested += () => BeginInvoke(() => { _ = ExportActiveArticleMarkdownAsync(); });
         tab.ToggleMobileModeRequested += () => BeginInvoke(() => { _ = ToggleMobileModeQuickAsync(); });
+        tab.CastToTvRequested += () => BeginInvoke(() => { _ = ShowCastToTvDialogAsync(); });
         tab.TranslatePageRequested += lang => BeginInvoke(() => { _ = TranslateActiveTabAsync(lang); });
         tab.RestoreOriginalLanguageRequested += () => BeginInvoke(() => { _ = RestoreActiveTabTranslationAsync(); });
         tab.TranslateSelectionRequested += (txt, lang) => BeginInvoke(() => { if (_activeTab is not null) _ = _activeTab.ShowSelectionTranslationPopupAsync(txt, lang); });
@@ -2652,6 +2654,7 @@ public sealed class MainForm : Form
         if (mods == (Keys.Control | Keys.Shift) && key == Keys.L) { ToggleLeftSidebarVisibility(); return true; }
         if (mods == (Keys.Control | Keys.Shift) && key == Keys.V) { ToggleVerticalTabs(); return true; }
         if (mods == (Keys.Control | Keys.Shift) && key == Keys.M) { _ = ToggleMobileModeQuickAsync(); return true; }
+        if (mods == (Keys.Control | Keys.Shift) && key == Keys.U) { _ = ShowCastToTvDialogAsync(); return true; }
         if (mods == (Keys.Control | Keys.Shift) && key == Keys.X) { _ = ToggleSplitViewAsync(); return true; }
         if (mods == (Keys.Control | Keys.Alt) && key == Keys.R) { if (_activeTab is not null) _ = _activeTab.ToggleReaderModeAsync(); return true; }
         if (mods == Keys.Shift && key == Keys.Escape) { OpenTaskManager(); return true; }
@@ -3097,6 +3100,7 @@ public sealed class MainForm : Form
         menu.Items.Add(mobileSub);
 
         menu.Items.Add("Telefona Gönder (QR Kod)", null, (_, _) => ShowQrCodeDialog());
+        menu.Items.Add("TV'ye / Android'e Yayınla (Kalite Kayıpsız)", null, (_, _) => _ = ShowCastToTvDialogAsync());
         menu.Items.Add("Video Hız & Ses Yükseltici (%300)", null, (_, _) => ShowMediaBoostDialog());
         menu.Items.Add("Sayfa Değişiklik Takipçisi", null, (_, _) => OpenPageWatcherDialog());
         menu.Items.Add("VPN & Gizlilik Kalkanını Aç", null, (_, _) => ShowVpnPrivacyPopup());
@@ -3172,6 +3176,22 @@ public sealed class MainForm : Form
         dlg.ShowDialog(this);
     }
 
+    private async Task ShowCastToTvDialogAsync()
+    {
+        var detected = _activeTab is { HasNavigated: true }
+            ? await _activeTab.DetectPageVideoUrlsAsync()
+            : new List<string>();
+        if (IsDisposed) return;
+
+        using var dlg = new CastToTvDialog(
+            _palette,
+            _activeTab?.Title ?? "ED Browser Yayını",
+            _activeTab?.Url ?? "",
+            detected,
+            _ctx.LanCastServer);
+        dlg.ShowDialog(this);
+    }
+
     private void ShowMediaBoostDialog()
     {
         if (_activeTab is null || !_activeTab.HasNavigated)
@@ -3241,6 +3261,7 @@ public sealed class MainForm : Form
         entries.Add(new("Komut", "Tablet Modu — iPad Air", "820×1180 tablet görünümü", "", () => _ = ApplyMobileProfileAsync(MobileDeviceProfile.IPadAir)));
         entries.Add(new("Komut", "Masaüstü Görünümüne Dön", "Aktif sekmede telefon modunu kapat", "", () => _ = ApplyMobileProfileAsync(null)));
         entries.Add(new("Komut", "Telefona Gönder (QR Kod)", "Açık sayfanın çevrimdışı QR kodunu göster", "", ShowQrCodeDialog));
+        entries.Add(new("Komut", "TV'ye / Android'e Yayınla (Kalite Kayıpsız)", "DLNA / UPnP Smart TV + Yerel Ağ QR yayını", "Ctrl+Shift+U", () => _ = ShowCastToTvDialogAsync()));
         entries.Add(new("Komut", "Video Hız & Ses Yükseltici (%300)", "Oynatma hızı (0.5x–3x) & ses artırma", "", ShowMediaBoostDialog));
         entries.Add(new("Komut", "Sayfa Değişiklik Takipçisi", "Fiyat / duyuru / içerik izleyici", "", OpenPageWatcherDialog));
         entries.Add(new("Komut", "Makaleyi Markdown / Metin Kaydet", "Temiz .md veya .txt dışa aktar", "", () => _ = ExportActiveArticleMarkdownAsync()));
@@ -4147,7 +4168,36 @@ public sealed class MainForm : Form
                    mTch.Contains("\"maxTouchPoints\":5") && mMse.Contains("\"configuration\":\"mobile\""),
                 "Native CDP Mobile Emulation emits full Android Pixel 8 UA, Client Hints, Viewport & Touch payloads");
 
+            // 16. Test Lossless TV & Android Cast (SSDP/UPnP XML + SOAP + LocalLanCastServer + CastToTvDialog)
+            var ssdpLoc = MediaCastService.ParseSsdpLocation("HTTP/1.1 200 OK\r\nLOCATION: http://192.168.1.50:8008/desc.xml\r\nST: urn:schemas-upnp-org:device:MediaRenderer:1\r\n\r\n");
+            const string sampleUpnpXml = "<root><device><friendlyName>Salon Android TV</friendlyName><manufacturer>Sony</manufacturer><modelName>Bravia 4K</modelName><UDN>uuid:test-tv-1</UDN><serviceList><service><serviceType>urn:schemas-upnp-org:service:AVTransport:1</serviceType><controlURL>/upnp/control/AVTransport1</controlURL></service></serviceList></device></root>";
+            var parsedDev = MediaCastService.ParseDeviceDescriptionXml("http://192.168.1.50:8008/desc.xml", sampleUpnpXml);
+            var didlXml = MediaCastService.BuildDidlLiteMetadata("http://192.168.1.10:9000/stream", "Film", "video/mp4");
+            var soapEnv = MediaCastService.BuildSoapEnvelope("urn:schemas-upnp-org:service:AVTransport:1", "Play", "<InstanceID>0</InstanceID>");
+            Assert(ssdpLoc == "http://192.168.1.50:8008/desc.xml" &&
+                   parsedDev is { FriendlyName: "Salon Android TV", AvTransportControlUrl: "http://192.168.1.50:8008/upnp/control/AVTransport1" } &&
+                   didlXml.Contains("object.item.videoItem") && soapEnv.Contains("u:Play"),
+                "MediaCastService parses SSDP/UPnP TV descriptions & builds DLNA SOAP/DIDL-Lite payloads");
+
+            using (var castSrv = new LocalLanCastServer())
+            {
+                castSrv.StartOrUpdate("https://example.com/video.mp4", "https://example.com/", "Test Yayın");
+                using var http = new System.Net.Http.HttpClient { Timeout = TimeSpan.FromSeconds(3) };
+                var playerHtml = http.GetStringAsync($"http://127.0.0.1:{castSrv.Port}/").GetAwaiter().GetResult();
+                Assert(castSrv.IsRunning && playerHtml.Contains("<video") && playerHtml.Contains("Test Yayın"),
+                    $"LocalLanCastServer serves fullscreen HTML5 player cleanly (port={castSrv.Port})");
+
+                using var castDlg = new CastToTvDialog(ThemeService.Dark, "Test", "https://example.com", new[] { "https://example.com/video.mp4" }, castSrv, autoScanOnShow: false);
+                castDlg.StartPosition = FormStartPosition.Manual;
+                castDlg.Location = new Point(-32000, -32000);
+                castDlg.Show();
+                Application.DoEvents();
+                Assert(castDlg.Visible, "CastToTvDialog renders cleanly");
+                castDlg.Close();
+            }
+
             dummyCtx.Favicons.Dispose();
+            dummyCtx.LanCastServer.Dispose();
             dummyCtx.VpnRouter.Dispose();
         }
         catch (Exception ex)

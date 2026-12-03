@@ -7,7 +7,7 @@ namespace EDBrowser.UI;
 
 public sealed class AppMenuState
 {
-    public string Version { get; init; } = "5.1.2";
+    public string Version { get; init; } = "5.2.0";
     public long TotalRamMb { get; init; }
     public bool IsDarkTheme { get; init; } = true;
     public bool AdBlockEnabled { get; init; } = true;
@@ -61,6 +61,7 @@ public sealed class AppMenuState
     public Action? PrintToPdf { get; init; }
     public Action? ExportMarkdown { get; init; }
     public Action? ShowQrCode { get; init; }
+    public Action? OpenCastToTv { get; init; }
     public Action? OpenMediaBoost { get; init; }
     public Action? ToggleForceDarkSite { get; init; }
     public Action? ToggleMobileMode { get; init; }
@@ -244,6 +245,7 @@ public sealed class AppMenuPopup : Form
             new AppSubMenuItem(VectorIcon.Moon, _state.IsCurrentSiteForceDark ? "Zorunlu Koyu Modu Kapat" : "Bu Sitede Zorunlu Koyu Mod", "", _state.HasNavigatedTab, _state.ToggleForceDarkSite),
             new AppSubMenuItem(VectorIcon.Globe, _state.IsMobileModeActive ? "Masaüstü Görünümüne Dön" : "Telefon Modu (Mobil Görünüm)", "Ctrl+Shift+M", _state.HasNavigatedTab, _state.ToggleMobileMode),
             new AppSubMenuItem(VectorIcon.VolumeOn, "Video Hız & Ses Yükseltici (%300)", "", _state.HasNavigatedTab, _state.OpenMediaBoost),
+            new AppSubMenuItem(VectorIcon.NewWindow, "TV'ye / Android'e Yayınla (Kalite Kayıpsız)", "Ctrl+Shift+U", true, _state.OpenCastToTv),
             new AppSubMenuItem(VectorIcon.Search, "Sayfada Ara", "Ctrl+F", true, _state.FindInPage),
             AppSubMenuItem.Separator,
             new AppSubMenuItem(VectorIcon.Save, "Makaleyi Markdown / Metin Kaydet", "", _state.HasNavigatedTab, _state.ExportMarkdown),

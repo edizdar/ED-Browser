@@ -14,6 +14,7 @@ public sealed class BrowserContext
     public ExtensionService Extensions { get; }
     public LocalVpnRouterService VpnRouter { get; }
     public PageWatcherService PageWatcher { get; }
+    public LocalLanCastServer LanCastServer { get; } = new();
     public List<BookmarkItem> Bookmarks { get; set; }
     public List<HistoryEntry> History { get; set; }
     public List<DownloadRecord> Downloads { get; set; }

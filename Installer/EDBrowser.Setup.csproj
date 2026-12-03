@@ -6,13 +6,13 @@
     <UseWindowsForms>true</UseWindowsForms>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <AssemblyName>ED.Browser.Setup.5.1.2</AssemblyName>
+    <AssemblyName>ED.Browser.Setup.5.2.0</AssemblyName>
     <RootNamespace>EDBrowser.Setup</RootNamespace>
     <Product>ED Browser Kurulum</Product>
-    <AssemblyTitle>ED Browser v5.1.2 Kurulum Sihirbazı</AssemblyTitle>
+    <AssemblyTitle>ED Browser v5.2.0 Kurulum Sihirbazı</AssemblyTitle>
     <Company>Erol Dizdar</Company>
-    <Version>5.1.2</Version>
-    <FileVersion>5.1.2.0</FileVersion>
+    <Version>5.2.0</Version>
+    <FileVersion>5.2.0.0</FileVersion>
     <ApplicationIcon>..\Assets\edbrowser.ico</ApplicationIcon>
     <PublishSingleFile>true</PublishSingleFile>
     <SelfContained>false</SelfContained>
@@ -25,7 +25,7 @@
   <ItemGroup>
     <EmbeddedResource Include="..\Assets\edbrowser.ico" LogicalName="edbrowser.ico" />
     <EmbeddedResource Include="..\Assets\edbrowser.png" LogicalName="edbrowser.png" />
-    <EmbeddedResource Include="..\publish\ED.Browser.5.1.2.Portable.exe" LogicalName="EDBrowser.Payload.exe" />
+    <EmbeddedResource Include="..\publish\ED.Browser.5.2.0.Portable.exe" LogicalName="EDBrowser.Payload.exe" />
   </ItemGroup>
 
 </Project>

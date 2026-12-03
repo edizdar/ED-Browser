@@ -2,6 +2,18 @@
 
 ---
 
+## v5.2.0 — Kalite Kayıpsız TV & Android Yayını (DLNA / UPnP + Yerel Ağ Akış Köprüsü + QR)
+- 📺 **Aynı Ağdaki TV / Android TV Otomatik Tarama & Yayın (`Services/MediaCastService.cs`, `UI/CastToTvDialog.cs`):**
+  - Chrome'daki ekran sıkıştırmalı "Sekmeyi Yayınla" yerine, SSDP / UPnP (`239.255.255.250:1900`) üzerinden aynı Wi-Fi ağındaki **Samsung, LG, Sony, Philips, Vestel, TCL ve Android TV** (veya VLC / Kodi / BubbleUPnP) alıcılarını otomatik bulur ve videoyu **sıkıştırmadan, 1080p/4K orijinal kalitesinde** doğrudan TV'ye gönderir.
+  - Dahili SOAP uzaktan kumanda ile **▶ Oynat**, **⏸ Duraklat**, **⏹ Durdur** ve **🔊 Ses** kontrolü sunar.
+- 🔗 **Otomatik Video Akışı Yakalayıcı (`UI/BrowserTab.cs`) & Sıfır Kayıplı Yerel Ağ Köprüsü (`LocalLanCastServer`):**
+  - Açık web sayfasındaki `.mp4`, `.m3u8` (HLS), `.webm` video akışlarını otomatik algılar; Referer/çerez korumalı sitelerde videoyu sıkıştırmadan (Range destekli) yerel ağ köprüsü üzerinden TV'ye aktarır.
+- 📱 **Android Telefon / TV Tarayıcısı için Tek Tıkla Yerel Ağ Oynatıcısı & Çevrimdışı QR:**
+  - DLNA kapalı olan TV'ler veya aynı Wi-Fi'deki herhangi bir Android telefon/tablet için tek tıkla tam ekran HTML5/HLS yerel yayın adresi (`http://192.168.x.x:port`) ve çevrimdışı QR kod üretir.
+  - **Erişim:** `Ctrl+Shift+U`, `⋮ → Sayfa ve Çeviri → TV'ye / Android'e Yayınla`, `🔒` site menüsü, sayfa sağ tık menüsü veya `Ctrl+K` Komut Paleti.
+
+---
+
 ## v5.1.2 — Telefon Modu Üst Bilgi Çubuğu (Tek Tıkla Cihaz Değiştir & Masaüstüne Dön)
 - 📱 **Telefon Modu Üst Bilgi Çubuğu (`UI/MainForm.cs`):**
   - Herhangi bir sekmede Telefon Modu açıldığında sayfanın hemen üstünde belirgin bir şerit belirir: **`Telefon Modu Aktif: <Cihaz>`**, **`Cihaz Değiştir ▾`** ve tek tıkla **`Masaüstüne Dön`** düğmesi. Sekmeler arasında geçişte otomatik güncellenir.
