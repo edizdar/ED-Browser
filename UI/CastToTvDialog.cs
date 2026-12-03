@@ -37,6 +37,11 @@ public sealed class CastToTvDialog : Form
     private CastDevice? _activeMirrorDevice;
     private bool _mirrorWholeScreen;
     private bool _mirrorTickBusy;
+    private bool _allowCloseDispose;
+
+    public bool IsLiveCasting => _activeMirrorDevice is not null || _liveMirrorTimer.Enabled;
+    public string ActiveCastDeviceName => _activeMirrorDevice?.FriendlyName ?? "";
+    public event Action<bool, string>? CastStateChanged;
 
     private const string ModeFullScreen = "🖥️ Tüm Bilgisayar Ekranını Yayınla (Masaüstü Yansıtma)";
     private const string ModeActiveTab = "🌐 Açık Tarayıcı Sekmesini Yayınla";
@@ -64,12 +69,20 @@ public sealed class CastToTvDialog : Form
         MinimumSize = new Size(720, 550);
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
-        MinimizeBox = false;
+        MinimizeBox = true;
         StartPosition = FormStartPosition.CenterParent;
         BackColor = _p.BaseBg;
         ForeColor = _p.TextPrimary;
         KeyPreview = true;
-        KeyDown += (_, e) => { if (e.KeyCode == Keys.Escape) Close(); };
+        KeyDown += (_, e) => { if (e.KeyCode == Keys.Escape) HideOrClose(); };
+        FormClosing += (_, e) =>
+        {
+            if (!_allowCloseDispose && IsLiveCasting && e.CloseReason == CloseReason.UserClosing)
+            {
+                e.Cancel = true;
+                Hide();
+            }
+        };
 
         int pad = 16;
         int fullW = ClientSize.Width - pad * 2;
@@ -533,9 +546,21 @@ public sealed class CastToTvDialog : Form
                 : msg;
 
             if (ok && isScreenMirror)
+            {
                 _liveMirrorTimer.Start();
-            else if (!ok)
+                CastStateChanged?.Invoke(true, dev.FriendlyName);
+                // Auto-hide dialog so it never blocks the browser or appears in the cast screen!
+                Hide();
+            }
+            else if (ok)
+            {
+                CastStateChanged?.Invoke(true, dev.FriendlyName);
+                Hide();
+            }
+            else
+            {
                 _activeMirrorDevice = null;
+            }
         }
         finally
         {
@@ -543,12 +568,41 @@ public sealed class CastToTvDialog : Form
         }
     }
 
+    public async Task StopActiveCastAsync()
+    {
+        await SendRemoteAsync("Stop");
+    }
+
+    public void ForceCloseAndDispose()
+    {
+        _allowCloseDispose = true;
+        _liveMirrorTimer.Stop();
+        _activeMirrorDevice = null;
+        if (!IsDisposed) Close();
+    }
+
+    private void HideOrClose()
+    {
+        if (IsLiveCasting) Hide();
+        else Close();
+    }
+
     private async Task SendRemoteAsync(string action)
     {
         if (action == "Stop")
         {
             _liveMirrorTimer.Stop();
+            var stopDev = _activeMirrorDevice;
             _activeMirrorDevice = null;
+            CastStateChanged?.Invoke(false, "");
+            if (stopDev is not null)
+                _ = await MediaCastService.SendTransportCommandAsync(stopDev, "Stop");
+            if (!IsDisposed)
+            {
+                _statusLbl.ForeColor = _p.Green;
+                _statusLbl.Text = "Yayın durduruldu.";
+            }
+            return;
         }
         if (_deviceList.SelectedIndex < 0 || _deviceList.SelectedIndex >= _devices.Count) return;
         var dev = _devices[_deviceList.SelectedIndex];

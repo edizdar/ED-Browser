@@ -96,6 +96,11 @@ public sealed class MainForm : Form
     private readonly Label _mobileBannerText;
     private readonly ModernButton _mobileDeviceBtn;
     private readonly ModernButton _mobileExitBtn;
+    private readonly Panel _castBanner;
+    private readonly Label _castBannerText;
+    private readonly ModernButton _castManageBtn;
+    private readonly ModernButton _castStopBtn;
+    private CastToTvDialog? _activeCastDialog;
 
     private readonly ModernCardPanel _findBar;
     private readonly RoundedTextBox _findInput;
@@ -980,6 +985,51 @@ public sealed class MainForm : Form
         _mobileBanner.Controls.Add(new Panel { Dock = DockStyle.Right, Width = 6 });
         _mobileBanner.Controls.Add(_mobileExitBtn);
 
+        // Non-blocking Active TV Cast Top Banner
+        _castBanner = new Panel
+        {
+            Dock = DockStyle.Top,
+            Height = 36,
+            Visible = false,
+            Padding = new Padding(14, 4, 14, 4)
+        };
+        _castBannerText = new Label
+        {
+            Dock = DockStyle.Fill,
+            Text = "TV Yayını Aktif",
+            Font = new Font("Segoe UI", 8.75f, FontStyle.Bold),
+            TextAlign = ContentAlignment.MiddleLeft,
+            UseMnemonic = false
+        };
+        _castStopBtn = new ModernButton
+        {
+            Text = "⏹ Yayını Durdur",
+            Primary = true,
+            Dock = DockStyle.Right,
+            Width = 132,
+            Height = 28
+        };
+        _castStopBtn.FitWidthToText(120, 22);
+        _castStopBtn.Click += async (_, _) =>
+        {
+            if (_activeCastDialog is { IsDisposed: false })
+                await _activeCastDialog.StopActiveCastAsync();
+        };
+        _castManageBtn = new ModernButton
+        {
+            Text = "Yayın Kontrolleri",
+            Dock = DockStyle.Right,
+            Width = 124,
+            Height = 28
+        };
+        _castManageBtn.FitWidthToText(114, 22);
+        _castManageBtn.Click += (_, _) => _ = ShowCastToTvDialogAsync();
+
+        _castBanner.Controls.Add(_castBannerText);
+        _castBanner.Controls.Add(_castManageBtn);
+        _castBanner.Controls.Add(new Panel { Dock = DockStyle.Right, Width = 6 });
+        _castBanner.Controls.Add(_castStopBtn);
+
         // Optional Opera/Yandex-Style Left Quick-Access Sidebar
         _leftSidebar = new Panel
         {
@@ -1031,6 +1081,7 @@ public sealed class MainForm : Form
         Controls.Add(_devToolsPanel);
         Controls.Add(_sidePanel);
         Controls.Add(_pwBanner);
+        Controls.Add(_castBanner);
         Controls.Add(_mobileBanner);
         Controls.Add(_translateBanner);
         Controls.Add(_extInstallBanner);
@@ -2787,6 +2838,11 @@ public sealed class MainForm : Form
         _mobileDeviceBtn.ApplyTheme(_palette);
         _mobileExitBtn.ApplyTheme(_palette);
 
+        _castBanner.BackColor = _palette.ElevatedBg;
+        _castBannerText.ForeColor = _palette.Green;
+        _castManageBtn.ApplyTheme(_palette);
+        _castStopBtn.ApplyTheme(_palette);
+
         _leftSidebar.BackColor = _palette.SurfaceBg;
         foreach (var sb in _sidebarButtons)
         {
@@ -3164,12 +3220,22 @@ public sealed class MainForm : Form
 
     private async Task ShowCastToTvDialogAsync()
     {
+        if (_activeCastDialog is { IsDisposed: false })
+        {
+            if (!_activeCastDialog.Visible) _activeCastDialog.Show(this);
+            if (_activeCastDialog.WindowState == FormWindowState.Minimized)
+                _activeCastDialog.WindowState = FormWindowState.Normal;
+            _activeCastDialog.BringToFront();
+            _activeCastDialog.Activate();
+            return;
+        }
+
         var detected = _activeTab is { HasNavigated: true }
             ? await _activeTab.DetectPageVideoUrlsAsync()
             : new List<string>();
         if (IsDisposed) return;
 
-        using var dlg = new CastToTvDialog(
+        var dlg = new CastToTvDialog(
             _palette,
             _activeTab?.Title ?? "ED Browser Yayını",
             _activeTab?.Url ?? "",
@@ -3177,7 +3243,38 @@ public sealed class MainForm : Form
             _ctx.LanCastServer,
             autoScanOnShow: true,
             captureTabJpegAsync: _activeTab is not null ? _activeTab.CaptureVisibleViewportJpegAsync : null);
-        dlg.ShowDialog(this);
+
+        dlg.CastStateChanged += (active, devName) =>
+        {
+            if (IsDisposed || !IsHandleCreated) return;
+            BeginInvoke(() =>
+            {
+                if (IsDisposed) return;
+                _castBanner.Visible = active;
+                _castBannerText.Text = active
+                    ? $"TV Yayını Aktif → {devName}  (Tarayıcıyı normal şekilde kullanmaya devam edebilirsin)"
+                    : "TV Yayını Aktif";
+                _castBtn.IconColor = active ? _palette.Green : _palette.Accent;
+                _castBtn.SetTooltip(active
+                    ? $"TV Yayını Aktif: {devName} (Yönetmek / Durdurmak için tıkla)"
+                    : "TV'ye / Android'e Yayınla — Kalite Kayıpsız (Ctrl+Shift+U)");
+                _castBtn.Invalidate();
+            });
+        };
+        dlg.FormClosed += (_, _) =>
+        {
+            if (_activeCastDialog == dlg) _activeCastDialog = null;
+            if (!IsDisposed)
+            {
+                _castBanner.Visible = false;
+                _castBtn.IconColor = _palette.Accent;
+                _castBtn.Invalidate();
+            }
+        };
+
+        _activeCastDialog = dlg;
+        // Modeless Show(this) so the browser stays 100% interactive while casting!
+        dlg.Show(this);
     }
 
     private void ShowMediaBoostDialog()
@@ -3539,6 +3636,7 @@ public sealed class MainForm : Form
         SaveCurrentSession();
         _ctx.VpnRouter.FailoverServerPromoted -= OnVpnFailoverPromoted;
         _ctx.VpnRouter.PoolExhausted -= OnVpnPoolExhausted;
+        try { _activeCastDialog?.ForceCloseAndDispose(); } catch { }
         _memoryTimer.Stop();
         _autocompletePopup.Dispose();
         _activeAppMenu?.SafeClose();

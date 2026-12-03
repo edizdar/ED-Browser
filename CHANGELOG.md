@@ -2,6 +2,13 @@
 
 ---
 
+## v5.2.6 — Tarayıcıyı Kilitlemeyen Arka Plan TV Yayını & Aktif Yayın Üst Çubuğu
+- 📺 **Kilitlemeyen (`Non-Modal`) Yayın Penceresi & Otomatik Gizleme (`UI/CastToTvDialog.cs`, `UI/MainForm.cs`):**
+  - TV'ye bağlantı kurulduğu anda yayın penceresi otomatik arka plana gizlenir; tarayıcıda gezinmeye, sekme değiştirmeye ve tüm bilgisayarı kullanmaya kesintisiz devam edebilirsin.
+  - Yayın aktifken araç çubuğundaki Yayınla (`Cast`) simgesi yeşil yanar ve sayfa üstünde ince **`TV Yayını Aktif → [Yayın Kontrolleri] [⏹ Yayını Durdur]`** çubuğu görünür.
+
+---
+
 ## v5.2.5 — Ultra Net 1080p (%94–%96) Canlı Ekran Yayını & Kalite Seçici
 - 🎯 **Doğal 1080p / Kayıpsıza Yakın Ekran Yansıtma (`UI/CastToTvDialog.cs`):**
   - Önceki 720p/%75 sıkıştırmadan kaynaklanan %20–25 kalite kaybı giderildi: varsayılan yayın artık **Ultra Net (1080p • %94 JPEG + `HighQualityBicubic`)** olarak çalışır.
