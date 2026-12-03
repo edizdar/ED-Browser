@@ -59,7 +59,7 @@ public sealed class MainForm : Form
     private readonly IconButton _bmBtn;
     private readonly IconButton _histBtn;
     private readonly IconButton _incBtn;
-    private readonly IconButton _profileBtn;
+    private readonly IconButton _castBtn;
     private readonly IconButton _cfgBtn;
     private readonly IconButton _moreBtn;
 
@@ -520,26 +520,13 @@ public sealed class MainForm : Form
         _histBtn = MakeToolBtn(VectorIcon.History, "Geçmiş (Ctrl+H)", (_, _) => _sidePanel.Toggle("hist"));
         _pwBtn = MakeToolBtn(VectorIcon.Key, "Şifre Yöneticisi", (_, _) => OpenPasswordManager());
         _incBtn = MakeToolBtn(VectorIcon.Incognito, "Gizli Pencere (Ctrl+Shift+P)", (_, _) => OpenIncognitoWindow());
-
-        var curProf = _ctx.Profiles.GetCurrentProfile();
-        _profileBtn = new IconButton
-        {
-            IconType = VectorIcon.None,
-            LabelText = curProf.Name.Length > 0 ? curProf.Name[..1].ToUpperInvariant() : "V",
-            Size = new Size(30, 30),
-            CornerRadius = 15,
-            Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
-            Margin = new Padding(2, 1, 2, 0)
-        };
-        _profileBtn.SetTooltip($"Profil: {curProf.Name} (Değiştir / Yeni Profil)");
-        _profileBtn.Click += (_, _) => ShowProfileMenu();
-
+        _castBtn = MakeToolBtn(VectorIcon.Cast, "TV'ye / Android'e Yayınla — Kalite Kayıpsız (Ctrl+Shift+U)", (_, _) => _ = ShowCastToTvDialogAsync());
         _cfgBtn = MakeToolBtn(VectorIcon.Settings, "Ayarlar (Ctrl+,)", (_, _) => OpenSettings());
         _moreBtn = MakeToolBtn(VectorIcon.MoreDots, "Menü ve Araçlar", (_, _) => ShowMoreMenu());
 
         rightTools.Controls.AddRange(new Control[]
         {
-            _zoomPill, _ramBtn, _mediaBtn, _splitBtn, _shotBtn, _fsBtn, _extIconsHost, _extBtn, _dlBtn, _bmBtn, _histBtn, _pwBtn, _incBtn, _profileBtn, _cfgBtn, _moreBtn
+            _zoomPill, _ramBtn, _mediaBtn, _splitBtn, _shotBtn, _fsBtn, _extIconsHost, _extBtn, _dlBtn, _bmBtn, _histBtn, _pwBtn, _incBtn, _castBtn, _cfgBtn, _moreBtn
         });
 
         _toolbarPanel.Controls.Add(_omnibox);
@@ -2731,10 +2718,9 @@ public sealed class MainForm : Form
         _bmStarBtn.NormalBg = _palette.BaseBg;
         _bmStarBtn.HoverBg = _palette.ElevatedBg;
 
-        _profileBtn.NormalBg = _palette.ElevatedBg;
-        _profileBtn.HoverBg = _palette.HoverBg;
-        _profileBtn.IconColor = _palette.Accent;
-        _profileBtn.BorderColor = _palette.Border;
+        _castBtn.NormalBg = Color.Transparent;
+        _castBtn.HoverBg = _palette.HoverBg;
+        _castBtn.IconColor = _palette.Accent;
 
         _splitPane.BackColor = _palette.BaseBg;
         _splitHeader.BackColor = _palette.SurfaceBg;
@@ -3408,7 +3394,7 @@ public sealed class MainForm : Form
             });
         }
 
-        var r = _profileBtn.RectangleToScreen(_profileBtn.ClientRectangle);
+        var r = _moreBtn.RectangleToScreen(_moreBtn.ClientRectangle);
         menu.Show(new Point(r.Right - 180, r.Bottom + 4));
     }
 

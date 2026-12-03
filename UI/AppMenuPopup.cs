@@ -7,7 +7,7 @@ namespace EDBrowser.UI;
 
 public sealed class AppMenuState
 {
-    public string Version { get; init; } = "5.2.0";
+    public string Version { get; init; } = "5.2.1";
     public long TotalRamMb { get; init; }
     public bool IsDarkTheme { get; init; } = true;
     public bool AdBlockEnabled { get; init; } = true;
@@ -217,6 +217,7 @@ public sealed class AppMenuPopup : Form
         y = AddActionRow(y, VectorIcon.History, "Geçmiş", "Ctrl+H", true, _state.OpenHistory);
         y = AddActionRow(y, VectorIcon.Download, "İndirilenler", "Ctrl+Shift+J", true, _state.OpenDownloads);
         y = AddActionRow(y, VectorIcon.Puzzle, "Eklentiler ve Mağaza", "Ctrl+Shift+E", true, _state.OpenExtensions);
+        y = AddActionRow(y, VectorIcon.Cast, "TV'ye / Android'e Yayınla", "Ctrl+Shift+U", true, _state.OpenCastToTv);
         y = AddSeparator(y);
 
         // 3. Inline Zoom + Fullscreen
@@ -245,7 +246,7 @@ public sealed class AppMenuPopup : Form
             new AppSubMenuItem(VectorIcon.Moon, _state.IsCurrentSiteForceDark ? "Zorunlu Koyu Modu Kapat" : "Bu Sitede Zorunlu Koyu Mod", "", _state.HasNavigatedTab, _state.ToggleForceDarkSite),
             new AppSubMenuItem(VectorIcon.Globe, _state.IsMobileModeActive ? "Masaüstü Görünümüne Dön" : "Telefon Modu (Mobil Görünüm)", "Ctrl+Shift+M", _state.HasNavigatedTab, _state.ToggleMobileMode),
             new AppSubMenuItem(VectorIcon.VolumeOn, "Video Hız & Ses Yükseltici (%300)", "", _state.HasNavigatedTab, _state.OpenMediaBoost),
-            new AppSubMenuItem(VectorIcon.NewWindow, "TV'ye / Android'e Yayınla (Kalite Kayıpsız)", "Ctrl+Shift+U", true, _state.OpenCastToTv),
+            new AppSubMenuItem(VectorIcon.Cast, "TV'ye / Android'e Yayınla", "Ctrl+Shift+U", true, _state.OpenCastToTv),
             new AppSubMenuItem(VectorIcon.Search, "Sayfada Ara", "Ctrl+F", true, _state.FindInPage),
             AppSubMenuItem.Separator,
             new AppSubMenuItem(VectorIcon.Save, "Makaleyi Markdown / Metin Kaydet", "", _state.HasNavigatedTab, _state.ExportMarkdown),

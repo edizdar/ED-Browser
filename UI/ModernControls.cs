@@ -71,7 +71,8 @@ public enum VectorIcon
     Activity,
     MediaPlay,
     VerticalTabs,
-    Translate
+    Translate,
+    Cast
 }
 
 public static class GraphicsExt
@@ -795,6 +796,18 @@ public static class IconPainter
                 g.DrawLine(pen, cx + 3.1f * u, cy - 4.8f * u, cx + 3.1f * u, cy - 3.4f * u);
                 g.DrawLine(pen, cx + 4.4f * u, cy - 3.2f * u, cx + 1.2f * u, cy + 3.2f * u);
                 g.DrawLine(pen, cx + 1.6f * u, cy - 1.4f * u, cx + 4.8f * u, cy + 3.4f * u);
+                break;
+
+            case VectorIcon.Cast:
+                // Classic Cast screen frame (open at bottom-left for broadcast waves)
+                g.DrawLine(pen, cx - 5.5f * u, cy - 1.4f * u, cx - 5.5f * u, cy - 4.2f * u);
+                g.DrawLine(pen, cx - 5.5f * u, cy - 4.2f * u, cx + 5.5f * u, cy - 4.2f * u);
+                g.DrawLine(pen, cx + 5.5f * u, cy - 4.2f * u, cx + 5.5f * u, cy + 4.2f * u);
+                g.DrawLine(pen, cx + 5.5f * u, cy + 4.2f * u, cx + 1.2f * u, cy + 4.2f * u);
+                // Bottom-left broadcast waves
+                g.FillEllipse(brush, cx - 5.8f * u, cy + 3.2f * u, 1.8f * u, 1.8f * u);
+                g.DrawArc(pen, cx - 8.2f * u, cy + 0.8f * u, 6.2f * u, 6.2f * u, 270, 90);
+                g.DrawArc(pen, cx - 10.6f * u, cy - 1.6f * u, 11.0f * u, 11.0f * u, 270, 90);
                 break;
         }
     }

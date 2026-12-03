@@ -2,6 +2,14 @@
 
 ---
 
+## v5.2.1 — Araç Çubuğunda Özel Yayınla (`Cast`) Simgesi & `⋮` Menüsünde Doğrudan Yayınla Erişimi
+- 📺 **Üst Araç Çubuğu Yayınla Simgesi (`UI/ModernControls.cs`, `UI/MainForm.cs`):**
+  - Sağ araç çubuğundaki yuvarlak Profil simgesi kaldırılıp yerine özel vektör **TV / Android Yayınla (`Cast`)** simgesi eklendi (`Ctrl+Shift+U`). Profil yönetimi `⋮ → Gizlilik ve Güvenlik → Kullanıcı Profilleri` içinden erişilebilir olmaya devam eder.
+- 🗂️ **`⋮` Menüsünde Doğrudan Yayınla Satırı (`UI/AppMenuPopup.cs`):**
+  - **`TV'ye / Android'e Yayınla (Ctrl+Shift+U)`** öğesi doğrudan `⋮` menüsünün üst seviyesine (Eklentiler ve Mağaza'nın hemen altına) taşındı.
+
+---
+
 ## v5.2.0 — Kalite Kayıpsız TV & Android Yayını (DLNA / UPnP + Yerel Ağ Akış Köprüsü + QR)
 - 📺 **Aynı Ağdaki TV / Android TV Otomatik Tarama & Yayın (`Services/MediaCastService.cs`, `UI/CastToTvDialog.cs`):**
   - Chrome'daki ekran sıkıştırmalı "Sekmeyi Yayınla" yerine, SSDP / UPnP (`239.255.255.250:1900`) üzerinden aynı Wi-Fi ağındaki **Samsung, LG, Sony, Philips, Vestel, TCL ve Android TV** (veya VLC / Kodi / BubbleUPnP) alıcılarını otomatik bulur ve videoyu **sıkıştırmadan, 1080p/4K orijinal kalitesinde** doğrudan TV'ye gönderir.
