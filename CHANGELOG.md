@@ -2,6 +2,13 @@
 
 ---
 
+## v5.2.5 — Ultra Net 1080p (%94–%96) Canlı Ekran Yayını & Kalite Seçici
+- 🎯 **Doğal 1080p / Kayıpsıza Yakın Ekran Yansıtma (`UI/CastToTvDialog.cs`):**
+  - Önceki 720p/%75 sıkıştırmadan kaynaklanan %20–25 kalite kaybı giderildi: varsayılan yayın artık **Ultra Net (1080p • %94 JPEG + `HighQualityBicubic`)** olarak çalışır.
+  - Yayın penceresine 3 kademeli **Kalite Seçici** eklendi: **`Ultra Net (1080p • %94)`**, **`Orijinal Ekran (%96)`** (doğal çözünürlük, küçültmesiz) ve **`Akıcı (720p • %80)`**.
+
+---
+
 ## v5.2.4 — Titremesiz Kesintisiz Canlı Ekran Yansıtma (`/mjpeg` Tek Bağlantılı Akış)
 - 📺 **Sıfır Titreme & Kesintisiz Canlı Ekran Akışı (`Services/MediaCastService.cs`, `UI/CastToTvDialog.cs`):**
   - Chromecast / Android TV'de her saniye yeni `LOAD` gönderilmesine bağlı oluşan ekran gidip-gelme sorunu giderildi: artık tek bir `LOAD` komutuyla kesintisiz **`multipart/x-mixed-replace` (`/mjpeg`)** canlı akış (8 FPS, 1280px optimize) gönderilir — siyah ekran ve yeniden yükleme olmadan akıcı yansıtma.

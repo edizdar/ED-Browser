@@ -22,6 +22,7 @@ public sealed class CastToTvDialog : Form
     private readonly Func<Task<byte[]?>>? _captureTabJpegAsync;
     private readonly System.Windows.Forms.Timer _liveMirrorTimer;
     private readonly ComboBox _streamCombo;
+    private readonly ComboBox _qualityCombo;
     private readonly TextBox _urlBox;
     private readonly CheckBox _useRelayChk;
     private readonly ListBox _deviceList;
@@ -118,14 +119,31 @@ public sealed class CastToTvDialog : Form
 
         _useRelayChk = new CheckBox
         {
-            Location = new Point(pad, y),
-            Size = new Size(fullW, 22),
-            Text = "Yerel Ağ Köprüsü (LAN Relay) kullan — korumalı sitelerde TV'nin orijinal kalitede açmasını sağlar",
+            Location = new Point(pad, y + 2),
+            Size = new Size(fullW - 216, 22),
+            Text = "Yerel Ağ Köprüsü (LAN Relay) kullan",
             Checked = true,
             ForeColor = _p.TextSecondary,
             Font = new Font("Segoe UI", 8.25f)
         };
-        Controls.Add(_useRelayChk);
+        _qualityCombo = new ComboBox
+        {
+            Location = new Point(pad + fullW - 210, y),
+            Size = new Size(210, 24),
+            DropDownStyle = ComboBoxStyle.DropDownList,
+            BackColor = _p.SurfaceBg,
+            ForeColor = _p.Accent,
+            Font = new Font("Segoe UI", 8.25f, FontStyle.Bold),
+            FlatStyle = FlatStyle.Flat
+        };
+        _qualityCombo.Items.AddRange(new object[]
+        {
+            "Kalite: Ultra Net (1080p • %94)",
+            "Kalite: Orijinal Ekran (%96)",
+            "Kalite: Akıcı (720p • %80)"
+        });
+        _qualityCombo.SelectedIndex = 0;
+        Controls.AddRange(new Control[] { _useRelayChk, _qualityCombo });
         y += 30;
 
         // ── 2. Left: Chromecast + DLNA Smart TVs | Right: QR LAN Mini-Player ──────
@@ -326,25 +344,34 @@ public sealed class CastToTvDialog : Form
         }
     }
 
-    private static byte[]? CapturePrimaryScreenJpeg()
+    private (int MaxWidth, long JpegQuality) GetSelectedQualitySpec() =>
+        _qualityCombo.SelectedIndex switch
+        {
+            1 => (3840, 96L), // Native full resolution, near-lossless
+            2 => (1280, 80L), // Fast 720p for weak Wi-Fi
+            _ => (1920, 94L)  // Default: razor-sharp 1080p HD
+        };
+
+    private static byte[]? CapturePrimaryScreenJpeg(int maxWidth, long jpegQuality)
     {
         try
         {
-            var bounds = Screen.PrimaryScreen?.Bounds ?? new Rectangle(0, 0, 1280, 720);
+            var bounds = Screen.PrimaryScreen?.Bounds ?? new Rectangle(0, 0, 1920, 1080);
             using var rawBmp = new Bitmap(bounds.Width, bounds.Height);
             using (var g = Graphics.FromImage(rawBmp))
                 g.CopyFromScreen(bounds.Location, Point.Empty, bounds.Size);
 
-            // Cap resolution to 1280px wide for smooth, low-latency 8 FPS Wi-Fi MJPEG streaming
             Bitmap outBmp = rawBmp;
             Bitmap? scaledBmp = null;
-            if (bounds.Width > 1280)
+            if (bounds.Width > maxWidth)
             {
-                int tw = 1280;
-                int th = (int)Math.Round(bounds.Height * (1280.0 / bounds.Width));
+                int tw = maxWidth;
+                int th = (int)Math.Round(bounds.Height * ((double)maxWidth / bounds.Width));
                 scaledBmp = new Bitmap(tw, th);
                 using var sg = Graphics.FromImage(scaledBmp);
-                sg.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.Bilinear;
+                sg.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                sg.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.HighQuality;
+                sg.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
                 sg.DrawImage(rawBmp, 0, 0, tw, th);
                 outBmp = scaledBmp;
             }
@@ -357,7 +384,7 @@ public sealed class CastToTvDialog : Form
                 if (jpgCodec is not null)
                 {
                     using var ep = new System.Drawing.Imaging.EncoderParameters(1);
-                    ep.Param[0] = new System.Drawing.Imaging.EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 75L);
+                    ep.Param[0] = new System.Drawing.Imaging.EncoderParameter(System.Drawing.Imaging.Encoder.Quality, jpegQuality);
                     outBmp.Save(ms, jpgCodec, ep);
                 }
                 else
@@ -385,7 +412,8 @@ public sealed class CastToTvDialog : Form
             if (tabBytes is { Length: > 0 })
                 return tabBytes;
         }
-        return await Task.Run(CapturePrimaryScreenJpeg);
+        var (maxW, q) = GetSelectedQualitySpec();
+        return await Task.Run(() => CapturePrimaryScreenJpeg(maxW, q));
     }
 
     private async Task PushLiveMirrorFrameAsync()
