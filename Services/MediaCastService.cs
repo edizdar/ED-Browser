@@ -406,6 +406,7 @@ public static partial class MediaCastService
         CancellationToken ct = default)
     {
         bool isImage = mediaUrl.Contains("/tab.jpg", StringComparison.OrdinalIgnoreCase) ||
+                       mediaUrl.Contains("/mjpeg", StringComparison.OrdinalIgnoreCase) ||
                        mediaUrl.EndsWith(".jpg", StringComparison.OrdinalIgnoreCase) ||
                        mediaUrl.EndsWith(".png", StringComparison.OrdinalIgnoreCase);
         var mime = isImage ? "image/jpeg" : InferMimeType(mediaUrl);
@@ -853,6 +854,7 @@ public sealed class LocalLanCastServer : IDisposable
     private string _referer = string.Empty;
     private string _title = "ED Browser Yayını";
     private volatile byte[]? _tabFrameJpeg;
+    private long _frameSeq;
 
     public int Port { get; private set; }
     public string LanIp { get; private set; } = "127.0.0.1";
@@ -860,10 +862,12 @@ public sealed class LocalLanCastServer : IDisposable
     public string LanPlayerUrl => $"http://{LanIp}:{Port}/";
     public string LanStreamUrl => $"http://{LanIp}:{Port}/stream";
     public string LanTabImageUrl => $"http://{LanIp}:{Port}/tab.jpg?t={DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}";
+    public string LanMjpegUrl => $"http://{LanIp}:{Port}/mjpeg?t={DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}";
 
     public void UpdateTabFrame(byte[] jpegBytes, string title)
     {
         _tabFrameJpeg = jpegBytes;
+        Interlocked.Increment(ref _frameSeq);
         _title = string.IsNullOrWhiteSpace(title) ? "ED Browser Sekme Yayını" : title.Trim();
         EnsureStarted();
     }
@@ -929,7 +933,9 @@ public sealed class LocalLanCastServer : IDisposable
                     }
                 }
 
-                if (path.StartsWith("/tab.jpg", StringComparison.OrdinalIgnoreCase))
+                if (path.StartsWith("/mjpeg", StringComparison.OrdinalIgnoreCase))
+                    await ServeMjpegStreamAsync(ns, ct).ConfigureAwait(false);
+                else if (path.StartsWith("/tab.jpg", StringComparison.OrdinalIgnoreCase))
                     await ServeTabFrameAsync(ns, ct).ConfigureAwait(false);
                 else if (path.StartsWith("/stream", StringComparison.OrdinalIgnoreCase))
                     await ServeStreamRelayAsync(ns, method == "HEAD", rangeHeader, ct).ConfigureAwait(false);
@@ -937,6 +943,40 @@ public sealed class LocalLanCastServer : IDisposable
                     await ServeMiniPlayerHtmlAsync(ns, ct).ConfigureAwait(false);
             }
             catch { }
+        }
+    }
+
+    private async Task ServeMjpegStreamAsync(NetworkStream ns, CancellationToken ct)
+    {
+        var hdr = Encoding.ASCII.GetBytes(
+            "HTTP/1.1 200 OK\r\n" +
+            "Content-Type: multipart/x-mixed-replace; boundary=edframe\r\n" +
+            "Cache-Control: no-store, no-cache, must-revalidate\r\n" +
+            "Pragma: no-cache\r\n" +
+            "Access-Control-Allow-Origin: *\r\n" +
+            "Connection: close\r\n\r\n");
+        await ns.WriteAsync(hdr, ct).ConfigureAwait(false);
+        await ns.FlushAsync(ct).ConfigureAwait(false);
+
+        long lastSentSeq = -1;
+        while (!ct.IsCancellationRequested)
+        {
+            var curSeq = Interlocked.Read(ref _frameSeq);
+            var frame = _tabFrameJpeg;
+            if (frame is { Length: > 0 } && curSeq != lastSentSeq)
+            {
+                lastSentSeq = curSeq;
+                var partHdr = Encoding.ASCII.GetBytes(
+                    $"--edframe\r\nContent-Type: image/jpeg\r\nContent-Length: {frame.Length}\r\n\r\n");
+                await ns.WriteAsync(partHdr, ct).ConfigureAwait(false);
+                await ns.WriteAsync(frame, ct).ConfigureAwait(false);
+                await ns.WriteAsync("\r\n"u8.ToArray(), ct).ConfigureAwait(false);
+                await ns.FlushAsync(ct).ConfigureAwait(false);
+            }
+            else
+            {
+                await Task.Delay(50, ct).ConfigureAwait(false);
+            }
         }
     }
 
@@ -963,7 +1003,7 @@ public sealed class LocalLanCastServer : IDisposable
         var isHls = _upstreamUrl.Contains(".m3u8", StringComparison.OrdinalIgnoreCase);
         var mainTag = hasVideo
             ? "<video id=\"v\" controls autoplay playsinline src=\"/stream\"></video>"
-            : "<img id=\"tabImg\" src=\"/tab.jpg\" style=\"max-width:100%;max-height:calc(100vh - 46px);object-fit:contain;\" />";
+            : "<img id=\"tabImg\" src=\"/mjpeg\" style=\"max-width:100%;max-height:calc(100vh - 46px);object-fit:contain;\" />";
         var html = $$"""
             <!DOCTYPE html>
             <html lang="tr">
@@ -999,11 +1039,6 @@ public sealed class LocalLanCastServer : IDisposable
                     };
                     document.head.appendChild(s);
                   }
-                } else if (!hasVideo) {
-                  setInterval(() => {
-                    const img = document.getElementById('tabImg');
-                    if (img) img.src = '/tab.jpg?t=' + Date.now();
-                  }, 1500);
                 }
               </script>
             </body>

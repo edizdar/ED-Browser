@@ -2,6 +2,13 @@
 
 ---
 
+## v5.2.4 — Titremesiz Kesintisiz Canlı Ekran Yansıtma (`/mjpeg` Tek Bağlantılı Akış)
+- 📺 **Sıfır Titreme & Kesintisiz Canlı Ekran Akışı (`Services/MediaCastService.cs`, `UI/CastToTvDialog.cs`):**
+  - Chromecast / Android TV'de her saniye yeni `LOAD` gönderilmesine bağlı oluşan ekran gidip-gelme sorunu giderildi: artık tek bir `LOAD` komutuyla kesintisiz **`multipart/x-mixed-replace` (`/mjpeg`)** canlı akış (8 FPS, 1280px optimize) gönderilir — siyah ekran ve yeniden yükleme olmadan akıcı yansıtma.
+  - Yerel Ağ QR Oynatıcısı da doğrudan `/mjpeg` canlı akışını kullanır; DLNA TV'ler için tekil `/tab.jpg` temiz yansıtılır.
+
+---
+
 ## v5.2.3 — Tüm Bilgisayar Ekranı & Açık Sekme Canlı Yansıtma (Chromecast / Android TV / QR)
 - 🖥️ **Tüm Masaüstü Ekranı & Açık Sekme Canlı Yayını (`UI/CastToTvDialog.cs`, `Services/MediaCastService.cs`):**
   - Artık video olmayan sayfalarda bile (`google.com`, sunum, haber vb.) "önce video oynatın" uyarısı vermeden doğrudan **`🖥️ Tüm Bilgisayar Ekranını Yayınla`** veya **`🌐 Açık Tarayıcı Sekmesini Yayınla`** seçilerek tek tıkla **Chromecast / Android TV**'ye bağlanılır ve ekran canlı yansıtılır.

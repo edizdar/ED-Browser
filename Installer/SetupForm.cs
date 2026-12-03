@@ -11,7 +11,7 @@ namespace EDBrowser.Setup;
 public sealed class SetupForm : Form
 {
     private const string AppName = "ED Browser";
-    private const string AppVersion = "5.2.3";
+    private const string AppVersion = "5.2.4";
     private const string UninstallKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\EDBrowser";
 
     [DllImport("dwmapi.dll")]

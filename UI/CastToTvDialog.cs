@@ -55,7 +55,7 @@ public sealed class CastToTvDialog : Form
         _lanServer = sharedLanServer;
         _captureTabJpegAsync = captureTabJpegAsync;
 
-        _liveMirrorTimer = new System.Windows.Forms.Timer { Interval = 1200 };
+        _liveMirrorTimer = new System.Windows.Forms.Timer { Interval = 125 };
         _liveMirrorTimer.Tick += async (_, _) => await PushLiveMirrorFrameAsync();
 
         Text = "TV'ye / Android'e Yayınla — Chromecast · DLNA · Miracast · Yerel Ağ";
@@ -331,24 +331,45 @@ public sealed class CastToTvDialog : Form
         try
         {
             var bounds = Screen.PrimaryScreen?.Bounds ?? new Rectangle(0, 0, 1280, 720);
-            using var bmp = new Bitmap(bounds.Width, bounds.Height);
-            using (var g = Graphics.FromImage(bmp))
+            using var rawBmp = new Bitmap(bounds.Width, bounds.Height);
+            using (var g = Graphics.FromImage(rawBmp))
                 g.CopyFromScreen(bounds.Location, Point.Empty, bounds.Size);
 
-            using var ms = new MemoryStream();
-            var jpgCodec = System.Drawing.Imaging.ImageCodecInfo.GetImageEncoders()
-                .FirstOrDefault(c => c.FormatID == System.Drawing.Imaging.ImageFormat.Jpeg.Guid);
-            if (jpgCodec is not null)
+            // Cap resolution to 1280px wide for smooth, low-latency 8 FPS Wi-Fi MJPEG streaming
+            Bitmap outBmp = rawBmp;
+            Bitmap? scaledBmp = null;
+            if (bounds.Width > 1280)
             {
-                using var ep = new System.Drawing.Imaging.EncoderParameters(1);
-                ep.Param[0] = new System.Drawing.Imaging.EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 82L);
-                bmp.Save(ms, jpgCodec, ep);
+                int tw = 1280;
+                int th = (int)Math.Round(bounds.Height * (1280.0 / bounds.Width));
+                scaledBmp = new Bitmap(tw, th);
+                using var sg = Graphics.FromImage(scaledBmp);
+                sg.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.Bilinear;
+                sg.DrawImage(rawBmp, 0, 0, tw, th);
+                outBmp = scaledBmp;
             }
-            else
+
+            try
             {
-                bmp.Save(ms, System.Drawing.Imaging.ImageFormat.Jpeg);
+                using var ms = new MemoryStream();
+                var jpgCodec = System.Drawing.Imaging.ImageCodecInfo.GetImageEncoders()
+                    .FirstOrDefault(c => c.FormatID == System.Drawing.Imaging.ImageFormat.Jpeg.Guid);
+                if (jpgCodec is not null)
+                {
+                    using var ep = new System.Drawing.Imaging.EncoderParameters(1);
+                    ep.Param[0] = new System.Drawing.Imaging.EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 75L);
+                    outBmp.Save(ms, jpgCodec, ep);
+                }
+                else
+                {
+                    outBmp.Save(ms, System.Drawing.Imaging.ImageFormat.Jpeg);
+                }
+                return ms.ToArray();
             }
-            return ms.ToArray();
+            finally
+            {
+                scaledBmp?.Dispose();
+            }
         }
         catch
         {
@@ -364,7 +385,7 @@ public sealed class CastToTvDialog : Form
             if (tabBytes is { Length: > 0 })
                 return tabBytes;
         }
-        return CapturePrimaryScreenJpeg();
+        return await Task.Run(CapturePrimaryScreenJpeg);
     }
 
     private async Task PushLiveMirrorFrameAsync()
@@ -375,11 +396,8 @@ public sealed class CastToTvDialog : Form
         {
             var frame = await CaptureSelectedFrameAsync(_mirrorWholeScreen);
             if (frame is null || IsDisposed) return;
+            // Only updates the in-memory frame buffer pushed over the single continuous /mjpeg stream (ZERO reload / ZERO blink!)
             _lanServer.UpdateTabFrame(frame, _mirrorWholeScreen ? "ED Browser — Tüm Ekran" : _pageTitle);
-            if (_activeMirrorDevice is not null)
-            {
-                _ = await MediaCastService.CastUrlToDeviceAsync(_activeMirrorDevice, _lanServer.LanTabImageUrl, _pageTitle);
-            }
         }
         catch { }
         finally
@@ -460,7 +478,8 @@ public sealed class CastToTvDialog : Form
                 _lanServer.StartOrUpdate("", _pageUrl, _mirrorWholeScreen ? "ED Browser — Tüm Ekran" : _pageTitle);
                 _lanServer.UpdateTabFrame(frame, _mirrorWholeScreen ? "ED Browser — Tüm Ekran" : _pageTitle);
                 _lanUrlBox.Text = _lanServer.LanPlayerUrl;
-                targetUrl = _lanServer.LanTabImageUrl;
+                // Chromecast renders continuous zero-blink MJPEG in a single LOAD; DLNA TVs render single /tab.jpg cleanly
+                targetUrl = dev.Protocol == CastProtocol.Chromecast ? _lanServer.LanMjpegUrl : _lanServer.LanTabImageUrl;
                 _activeMirrorDevice = dev;
             }
             else
