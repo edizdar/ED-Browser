@@ -4165,6 +4165,17 @@ public sealed class MainForm : Form
                    didlXml.Contains("object.item.videoItem") && soapEnv.Contains("u:Play"),
                 "MediaCastService parses SSDP/UPnP TV descriptions & builds DLNA SOAP/DIDL-Lite payloads");
 
+            var castWire = ChromecastV2Client.EncodeCastMessage("sender-0", "receiver-0", "urn:x-cast:com.google.cast.receiver", "{\"type\":\"GET_STATUS\"}");
+            var (decNs, decJson) = ChromecastV2Client.DecodeCastMessage(castWire[4..]);
+            var fakeMdns = new List<byte> { 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0 };
+            fakeMdns.AddRange(System.Text.Encoding.UTF8.GetBytes("_googlecast._tcp.local"));
+            void AddTxt(string s) { var b = System.Text.Encoding.UTF8.GetBytes(s); fakeMdns.Add((byte)b.Length); fakeMdns.AddRange(b); }
+            AddTxt("fn=Android TV"); AddTxt("md=KM1"); AddTxt("id=abc123");
+            var castDev = MediaCastService.ParseChromecastMdnsResponse("192.168.1.101", fakeMdns.ToArray());
+            Assert(decNs == "urn:x-cast:com.google.cast.receiver" && decJson.Contains("GET_STATUS") &&
+                   castDev is { Protocol: CastProtocol.Chromecast, FriendlyName: "Android TV", ModelName: "KM1", HostIp: "192.168.1.101" },
+                "ChromecastV2Client protobuf roundtrip & mDNS _googlecast._tcp parser verified");
+
             using (var castSrv = new LocalLanCastServer())
             {
                 castSrv.StartOrUpdate("https://example.com/video.mp4", "https://example.com/", "Test Yayın");

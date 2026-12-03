@@ -2,6 +2,17 @@
 
 ---
 
+## v5.2.2 — Gerçek Chromecast / Android TV (mDNS + CastV2 :8009), Çoklu Ağ Bağdaştırıcısı & Miracast
+- 📡 **Gerçek Chromecast / Android TV Desteği (`Services/MediaCastService.cs` — `ChromecastV2Client`):**
+  - `_googlecast._tcp.local` (mDNS `224.0.0.251:5353`) üzerinden aynı ağdaki tüm **Chromecast / Android TV / Google TV** cihazlarını otomatik bulur (`[Chromecast]` etiketiyle).
+  - Sıfır bağımlılıklı saf C# **CastV2 TLS (`:8009`) protobuf** istemcisiyle Google Default Media Receiver (`CC1AD845`) başlatıp orijinal kalitede `.mp4` / `.m3u8` akışı gönderir ve **Oynat / Duraklat / Durdur / Ses** uzaktan kontrolü yapar.
+- 🌐 **Çoklu Ağ Bağdaştırıcısı (Hyper-V / VMware / VirtualBox) Düzeltmesi:**
+  - Hem mDNS hem SSDP/DLNA taraması artık yalnızca tek bir varsayılan arayüz yerine bilgisayardaki tüm aktif IPv4 ağ bağdaştırıcılarından paralel gönderilir; `GetPreferredLanIpAddress()` sanal adaptörleri (`vEthernet`, `VMware`, `VirtualBox`) atlayıp gerçek Wi-Fi/Ethernet IP'sini seçer.
+- 📺 **Tek Tıkla Miracast / Kablosuz Ekran (`Win+K`) & Arayüz Düzeltmesi (`UI/CastToTvDialog.cs`):**
+  - Pencere içine tek tıkla Windows Kablosuz Ekran (Miracast / Smart View) panelini açan buton eklendi; `Duraklat` butonu ve onay kutusu metin taşmaları düzeltildi.
+
+---
+
 ## v5.2.1 — Araç Çubuğunda Özel Yayınla (`Cast`) Simgesi & `⋮` Menüsünde Doğrudan Yayınla Erişimi
 - 📺 **Üst Araç Çubuğu Yayınla Simgesi (`UI/ModernControls.cs`, `UI/MainForm.cs`):**
   - Sağ araç çubuğundaki yuvarlak Profil simgesi kaldırılıp yerine özel vektör **TV / Android Yayınla (`Cast`)** simgesi eklendi (`Ctrl+Shift+U`). Profil yönetimi `⋮ → Gizlilik ve Güvenlik → Kullanıcı Profilleri` içinden erişilebilir olmaya devam eder.

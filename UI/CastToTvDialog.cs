@@ -45,9 +45,9 @@ public sealed class CastToTvDialog : Form
         _pageUrl = pageUrl ?? string.Empty;
         _lanServer = sharedLanServer;
 
-        Text = "TV'ye / Android'e Yayınla — Kalite Kayıpsız (DLNA / UPnP + Yerel Ağ)";
-        Size = new Size(720, 560);
-        MinimumSize = new Size(680, 520);
+        Text = "TV'ye / Android'e Yayınla — Chromecast · DLNA · Miracast · Yerel Ağ";
+        Size = new Size(760, 585);
+        MinimumSize = new Size(720, 550);
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
         MinimizeBox = false;
@@ -113,7 +113,7 @@ public sealed class CastToTvDialog : Form
         {
             Location = new Point(pad, y),
             Size = new Size(fullW, 22),
-            Text = "Yerel Ağ Köprüsü (LAN Relay) kullan — Referer/çerez korumalı sitelerde TV'nin açmasını sağlar (kalite kaybı yok)",
+            Text = "Yerel Ağ Köprüsü (LAN Relay) kullan — korumalı sitelerde TV'nin orijinal kalitede açmasını sağlar",
             Checked = true,
             ForeColor = _p.TextSecondary,
             Font = new Font("Segoe UI", 8.25f)
@@ -121,33 +121,33 @@ public sealed class CastToTvDialog : Form
         Controls.Add(_useRelayChk);
         y += 30;
 
-        // ── 2. Left: DLNA / UPnP Smart TVs & Android TV | Right: QR LAN Mini-Player ─
-        int leftW = 396;
+        // ── 2. Left: Chromecast + DLNA Smart TVs | Right: QR LAN Mini-Player ──────
+        int leftW = 436;
         int rightX = pad + leftW + 16;
         int rightW = fullW - leftW - 16;
 
-        Controls.Add(MakeHeader("2. Aynı Ağdaki TV / Android TV (DLNA / UPnP)", pad, y, leftW));
+        Controls.Add(MakeHeader("2. Aynı Ağdaki Chromecast / Android TV / DLNA", pad, y, leftW));
         Controls.Add(MakeHeader("3. Android Telefon / TV Tarayıcısı (QR)", rightX, y, rightW));
         y += 24;
 
         _deviceList = new ListBox
         {
             Location = new Point(pad, y),
-            Size = new Size(leftW, 186),
+            Size = new Size(leftW, 174),
             BackColor = _p.SurfaceBg,
             ForeColor = _p.TextPrimary,
             BorderStyle = BorderStyle.FixedSingle,
             Font = new Font("Segoe UI", 9f),
             ItemHeight = 24
         };
-        _deviceList.Items.Add("Ağdaki TV / Android TV cihazları taranıyor…");
+        _deviceList.Items.Add("Ağdaki Chromecast / Android TV / DLNA cihazları taranıyor…");
         Controls.Add(_deviceList);
 
         _scanBtn = new ModernButton
         {
             Text = "↻ Ağı Tara",
-            Location = new Point(pad, y + 194),
-            Size = new Size(110, 32)
+            Location = new Point(pad, y + 182),
+            Size = new Size(106, 32)
         };
         _scanBtn.ApplyTheme(_p);
         _scanBtn.Click += async (_, _) => await ScanDevicesAsync();
@@ -155,21 +155,44 @@ public sealed class CastToTvDialog : Form
         _castBtn = new ModernButton
         {
             Text = "▶ TV'ye Yayınla (Orijinal Kalite)",
-            Location = new Point(pad + 118, y + 194),
-            Size = new Size(leftW - 118, 32),
+            Location = new Point(pad + 114, y + 182),
+            Size = new Size(leftW - 114, 32),
             Primary = true
         };
         _castBtn.ApplyTheme(_p);
         _castBtn.Click += async (_, _) => await CastToSelectedDeviceAsync();
 
-        // Transport Remote Bar
-        int ry = y + 236;
+        // Transport Remote Bar (properly sized so zero text truncation!)
+        int ry = y + 222;
         var playBtn = MakeRemoteBtn("▶ Oynat", pad, ry, 92, async () => await SendRemoteAsync("Play"));
-        var pauseBtn = MakeRemoteBtn("⏸ Duraklat", pad + 98, ry, 98, async () => await SendRemoteAsync("Pause"));
-        var stopBtn = MakeRemoteBtn("⏹ Durdur", pad + 202, ry, 92, async () => await SendRemoteAsync("Stop"));
-        var volDownBtn = MakeRemoteBtn("🔉 -", pad + 300, ry, 44, async () => await SendVolumeAsync(35));
-        var volUpBtn = MakeRemoteBtn("🔊 +", pad + 348, ry, 48, async () => await SendVolumeAsync(80));
+        var pauseBtn = MakeRemoteBtn("⏸ Duraklat", pad + 98, ry, 110, async () => await SendRemoteAsync("Pause"));
+        var stopBtn = MakeRemoteBtn("⏹ Durdur", pad + 214, ry, 98, async () => await SendRemoteAsync("Stop"));
+        var volDownBtn = MakeRemoteBtn("🔉 -", pad + 318, ry, 54, async () => await SendVolumeAsync(35));
+        var volUpBtn = MakeRemoteBtn("🔊 +", pad + 378, ry, 58, async () => await SendVolumeAsync(80));
         Controls.AddRange(new Control[] { _scanBtn, _castBtn, playBtn, pauseBtn, stopBtn, volDownBtn, volUpBtn });
+
+        var miracastBtn = new ModernButton
+        {
+            Text = "📺 Miracast / Kablosuz Ekran Yansıtma (Windows Win+K)",
+            Location = new Point(pad, ry + 38),
+            Size = new Size(leftW, 30)
+        };
+        miracastBtn.ApplyTheme(_p);
+        miracastBtn.Click += (_, _) =>
+        {
+            try
+            {
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("ms-settings-connectabledevices:devicediscovery") { UseShellExecute = true });
+                _statusLbl.ForeColor = _p.Accent;
+                _statusLbl.Text = "Windows Kablosuz Ekran (Miracast / Smart View) paneli açıldı.";
+            }
+            catch
+            {
+                _statusLbl.ForeColor = _p.TextMuted;
+                _statusLbl.Text = "Miracast için klavyeden Win + K tuşlarına basabilirsin.";
+            }
+        };
+        Controls.Add(miracastBtn);
 
         // Right Column: Local LAN QR Mini-Player
         _qrBox = new PictureBox

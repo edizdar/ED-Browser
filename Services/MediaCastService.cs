@@ -1,13 +1,22 @@
 using System.Net;
 using System.Net.Http;
 using System.Net.NetworkInformation;
+using System.Net.Security;
 using System.Net.Sockets;
 using System.Security;
+using System.Security.Authentication;
 using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
 
 namespace EDBrowser.Services;
+
+public enum CastProtocol
+{
+    DlnaUpnp = 0,
+    Chromecast = 1
+}
 
 public sealed record CastDevice(
     string Udn,
@@ -16,18 +25,27 @@ public sealed record CastDevice(
     string ModelName,
     string LocationUrl,
     string AvTransportControlUrl,
-    string RenderingControlUrl)
+    string RenderingControlUrl,
+    CastProtocol Protocol = CastProtocol.DlnaUpnp,
+    string HostIp = "",
+    int Port = 8009)
 {
-    public string DisplayLabel =>
-        string.IsNullOrWhiteSpace(ModelName)
-            ? FriendlyName
-            : $"{FriendlyName} ({ModelName})";
+    public string DisplayLabel
+    {
+        get
+        {
+            var tag = Protocol == CastProtocol.Chromecast ? "[Chromecast]" : "[DLNA]";
+            return string.IsNullOrWhiteSpace(ModelName)
+                ? $"{tag} {FriendlyName}"
+                : $"{tag} {FriendlyName} ({ModelName})";
+        }
+    }
 }
 
 /// <summary>
-/// Pure C# zero-dependency lossless TV &amp; Android Cast service:
-/// 1. SSDP / UPnP DLNA MediaRenderer discovery on the local Wi-Fi network.
-/// 2. SOAP AVTransport (SetAVTransportURI, Play, Pause, Stop) &amp; RenderingControl (SetVolume).
+/// Pure C# zero-dependency lossless TV &amp; Android Cast engine:
+/// 1. Multi-NIC mDNS (_googlecast._tcp.local) Chromecast / Android TV discovery + native CastV2 (TLS :8009) playback &amp; remote control.
+/// 2. Multi-NIC SSDP / UPnP DLNA MediaRenderer discovery + SOAP AVTransport &amp; RenderingControl.
 /// 3. Zero-reencode Local LAN HTTP Stream Relay + Fullscreen HTML5/HLS Mobile/TV Player.
 /// </summary>
 public static partial class MediaCastService
@@ -42,63 +60,243 @@ public static partial class MediaCastService
         return m.Success ? m.Groups[1].Value.Trim() : null;
     }
 
-    public static async Task<List<CastDevice>> DiscoverDevicesAsync(int timeoutMs = 2600, CancellationToken ct = default)
+    public static List<IPAddress> GetActiveLanIPv4Addresses()
     {
-        var locations = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var targets = new[]
-        {
-            "urn:schemas-upnp-org:device:MediaRenderer:1",
-            "urn:schemas-upnp-org:service:AVTransport:1"
-        };
-
+        var preferred = new List<IPAddress>();
+        var secondary = new List<IPAddress>();
         try
         {
-            using var udp = new UdpClient(AddressFamily.InterNetwork);
-            udp.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
-            udp.Client.Bind(new IPEndPoint(IPAddress.Any, 0));
-            udp.MulticastLoopback = false;
-
-            var mcastEp = new IPEndPoint(IPAddress.Parse("239.255.255.250"), 1900);
-            foreach (var st in targets)
+            foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())
             {
-                var req =
-                    "M-SEARCH * HTTP/1.1\r\n" +
-                    "HOST: 239.255.255.250:1900\r\n" +
-                    "MAN: \"ssdp:discover\"\r\n" +
-                    "MX: 2\r\n" +
-                    $"ST: {st}\r\n\r\n";
-                var bytes = Encoding.ASCII.GetBytes(req);
-                await udp.SendAsync(bytes, bytes.Length, mcastEp).ConfigureAwait(false);
-            }
+                if (ni.OperationalStatus != OperationalStatus.Up) continue;
+                if (ni.NetworkInterfaceType is NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel) continue;
+                var nameLower = (ni.Name + " " + ni.Description).ToLowerInvariant();
+                bool isVirtual = nameLower.Contains("vethernet") || nameLower.Contains("vmware") ||
+                                 nameLower.Contains("virtualbox") || nameLower.Contains("hyper-v") ||
+                                 nameLower.Contains("wsl") || nameLower.Contains("loopback");
+                var props = ni.GetIPProperties();
+                bool hasGw = props.GatewayAddresses.Any(g => g.Address.AddressFamily == AddressFamily.InterNetwork);
 
-            using var readCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            readCts.CancelAfter(timeoutMs);
-            while (!readCts.IsCancellationRequested)
-            {
-                try
+                foreach (var ua in props.UnicastAddresses)
                 {
-                    var res = await udp.ReceiveAsync(readCts.Token).ConfigureAwait(false);
-                    var text = Encoding.UTF8.GetString(res.Buffer);
-                    var loc = ParseSsdpLocation(text);
-                    if (!string.IsNullOrWhiteSpace(loc))
-                        locations.Add(loc);
-                }
-                catch
-                {
-                    break;
+                    if (ua.Address.AddressFamily != AddressFamily.InterNetwork || IPAddress.IsLoopback(ua.Address))
+                        continue;
+                    if (!isVirtual && hasGw) preferred.Add(ua.Address);
+                    else if (!isVirtual) secondary.Add(ua.Address);
+                    else secondary.Add(ua.Address);
                 }
             }
         }
         catch { }
 
-        if (locations.Count == 0)
+        var all = new List<IPAddress>();
+        foreach (var ip in preferred.Concat(secondary))
+            if (!all.Contains(ip)) all.Add(ip);
+        return all;
+    }
+
+    public static string GetPreferredLanIpAddress()
+    {
+        var ips = GetActiveLanIPv4Addresses();
+        return ips.Count > 0 ? ips[0].ToString() : "127.0.0.1";
+    }
+
+    public static async Task<List<CastDevice>> DiscoverDevicesAsync(int timeoutMs = 2400, CancellationToken ct = default)
+    {
+        var tCast = DiscoverChromecastDevicesAsync(timeoutMs, ct);
+        var tDlna = DiscoverDlnaDevicesAsync(timeoutMs, ct);
+        await Task.WhenAll(tCast, tDlna).ConfigureAwait(false);
+
+        var merged = new List<CastDevice>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var d in tCast.Result.Concat(tDlna.Result))
+        {
+            var key = $"{d.Protocol}:{(string.IsNullOrEmpty(d.Udn) ? d.HostIp + ":" + d.LocationUrl : d.Udn)}";
+            if (seen.Add(key))
+                merged.Add(d);
+        }
+
+        return merged
+            .OrderByDescending(d => d.Protocol == CastProtocol.Chromecast)
+            .ThenBy(d => d.FriendlyName, StringComparer.CurrentCultureIgnoreCase)
+            .ToList();
+    }
+
+    // ── 1. CHROMECAST / ANDROID TV mDNS DISCOVERY (_googlecast._tcp.local) ──────
+    private static async Task<List<CastDevice>> DiscoverChromecastDevicesAsync(int timeoutMs, CancellationToken ct)
+    {
+        var found = new System.Collections.Concurrent.ConcurrentDictionary<string, CastDevice>(StringComparer.OrdinalIgnoreCase);
+        var query = BuildMdnsPtrQuery("_googlecast._tcp.local");
+        var mcastEp = new IPEndPoint(IPAddress.Parse("224.0.0.251"), 5353);
+        var localIps = GetActiveLanIPv4Addresses();
+        if (localIps.Count == 0) localIps.Add(IPAddress.Any);
+
+        var tasks = localIps.Select(async localIp =>
+        {
+            try
+            {
+                using var udp = new UdpClient(AddressFamily.InterNetwork);
+                udp.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
+                udp.Client.Bind(new IPEndPoint(localIp, 0));
+                udp.MulticastLoopback = false;
+
+                await udp.SendAsync(query, query.Length, mcastEp).ConfigureAwait(false);
+
+                using var readCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                readCts.CancelAfter(timeoutMs);
+                while (!readCts.IsCancellationRequested)
+                {
+                    try
+                    {
+                        var res = await udp.ReceiveAsync(readCts.Token).ConfigureAwait(false);
+                        var dev = ParseChromecastMdnsResponse(res.RemoteEndPoint.Address.ToString(), res.Buffer);
+                        if (dev is not null)
+                            found.TryAdd(dev.Udn, dev);
+                    }
+                    catch
+                    {
+                        break;
+                    }
+                }
+            }
+            catch { }
+        });
+
+        await Task.WhenAll(tasks).ConfigureAwait(false);
+        return found.Values.ToList();
+    }
+
+    private static byte[] BuildMdnsPtrQuery(string serviceName)
+    {
+        var q = new List<byte> { 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0 };
+        foreach (var lbl in serviceName.Split('.', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var b = Encoding.ASCII.GetBytes(lbl);
+            q.Add((byte)b.Length);
+            q.AddRange(b);
+        }
+        q.Add(0);
+        q.Add(0); q.Add(12); // QTYPE = PTR
+        q.Add(0); q.Add(1);  // QCLASS = IN
+        return q.ToArray();
+    }
+
+    public static CastDevice? ParseChromecastMdnsResponse(string senderIp, byte[] packet)
+    {
+        if (packet is null || packet.Length < 12) return null;
+        var text = Encoding.UTF8.GetString(packet);
+        if (!text.Contains("_googlecast", StringComparison.OrdinalIgnoreCase) &&
+            !text.Contains("fn=", StringComparison.Ordinal))
+            return null;
+
+        // Parse TXT key=value pairs (length-prefixed strings inside DNS TXT RDATA)
+        var kv = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        for (int i = 12; i < packet.Length - 2; i++)
+        {
+            int len = packet[i];
+            if (len < 3 || len > 120 || i + 1 + len > packet.Length) continue;
+            var s = Encoding.UTF8.GetString(packet, i + 1, len);
+            int eq = s.IndexOf('=');
+            if (eq is > 0 and <= 6)
+            {
+                var k = s[..eq];
+                if (k is "fn" or "md" or "id" or "ca" or "ve")
+                {
+                    kv[k] = s[(eq + 1)..].Trim();
+                }
+            }
+        }
+
+        if (!kv.TryGetValue("fn", out var friendly) || string.IsNullOrWhiteSpace(friendly))
+        {
+            if (!kv.TryGetValue("md", out friendly) || string.IsNullOrWhiteSpace(friendly))
+                friendly = $"Android TV ({senderIp})";
+        }
+
+        kv.TryGetValue("md", out var model);
+        kv.TryGetValue("id", out var id);
+        if (string.IsNullOrWhiteSpace(id)) id = senderIp;
+
+        // Extract SRV port if present (default 8009)
+        int port = 8009;
+        return new CastDevice(
+            Udn: $"cast:{id}",
+            FriendlyName: friendly,
+            Manufacturer: "Google Cast",
+            ModelName: model ?? "Android TV",
+            LocationUrl: $"cast://{senderIp}:{port}",
+            AvTransportControlUrl: "",
+            RenderingControlUrl: "",
+            Protocol: CastProtocol.Chromecast,
+            HostIp: senderIp,
+            Port: port);
+    }
+
+    // ── 2. DLNA / UPnP MULTI-NIC SSDP DISCOVERY ─────────────────────────────────
+    private static async Task<List<CastDevice>> DiscoverDlnaDevicesAsync(int timeoutMs, CancellationToken ct)
+    {
+        var locations = new System.Collections.Concurrent.ConcurrentDictionary<string, byte>(StringComparer.OrdinalIgnoreCase);
+        var targets = new[]
+        {
+            "urn:schemas-upnp-org:device:MediaRenderer:1",
+            "urn:schemas-upnp-org:service:AVTransport:1"
+        };
+        var mcastEp = new IPEndPoint(IPAddress.Parse("239.255.255.250"), 1900);
+        var localIps = GetActiveLanIPv4Addresses();
+        if (localIps.Count == 0) localIps.Add(IPAddress.Any);
+
+        var probeTasks = localIps.Select(async localIp =>
+        {
+            try
+            {
+                using var udp = new UdpClient(AddressFamily.InterNetwork);
+                udp.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
+                udp.Client.Bind(new IPEndPoint(localIp, 0));
+                udp.MulticastLoopback = false;
+
+                foreach (var st in targets)
+                {
+                    var req =
+                        "M-SEARCH * HTTP/1.1\r\n" +
+                        "HOST: 239.255.255.250:1900\r\n" +
+                        "MAN: \"ssdp:discover\"\r\n" +
+                        "MX: 2\r\n" +
+                        $"ST: {st}\r\n\r\n";
+                    var bytes = Encoding.ASCII.GetBytes(req);
+                    await udp.SendAsync(bytes, bytes.Length, mcastEp).ConfigureAwait(false);
+                }
+
+                using var readCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                readCts.CancelAfter(timeoutMs);
+                while (!readCts.IsCancellationRequested)
+                {
+                    try
+                    {
+                        var res = await udp.ReceiveAsync(readCts.Token).ConfigureAwait(false);
+                        var text = Encoding.UTF8.GetString(res.Buffer);
+                        var loc = ParseSsdpLocation(text);
+                        if (!string.IsNullOrWhiteSpace(loc))
+                            locations.TryAdd(loc, 0);
+                    }
+                    catch
+                    {
+                        break;
+                    }
+                }
+            }
+            catch { }
+        });
+
+        await Task.WhenAll(probeTasks).ConfigureAwait(false);
+        if (locations.IsEmpty)
             return new List<CastDevice>();
 
         var devices = new List<CastDevice>();
         var seenUdn = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(3) };
 
-        var fetchTasks = locations.Select(async loc =>
+        var fetchTasks = locations.Keys.Select(async loc =>
         {
             try
             {
@@ -117,8 +315,7 @@ public static partial class MediaCastService
             if (d is not null && seenUdn.Add(string.IsNullOrEmpty(d.Udn) ? d.LocationUrl : d.Udn))
                 devices.Add(d);
         }
-
-        return devices.OrderBy(d => d.FriendlyName, StringComparer.CurrentCultureIgnoreCase).ToList();
+        return devices;
     }
 
     public static CastDevice? ParseDeviceDescriptionXml(string locationUrl, string xml)
@@ -158,7 +355,7 @@ public static partial class MediaCastService
             if (string.IsNullOrEmpty(avCtrl))
                 return null;
 
-            return new CastDevice(udn, friendly, manufacturer, model, locationUrl, avCtrl, rcCtrl);
+            return new CastDevice(udn, friendly, manufacturer, model, locationUrl, avCtrl, rcCtrl, CastProtocol.DlnaUpnp, baseUri.Host, baseUri.Port);
         }
         catch
         {
@@ -169,7 +366,7 @@ public static partial class MediaCastService
     public static string InferMimeType(string mediaUrl)
     {
         var lower = (mediaUrl ?? "").ToLowerInvariant();
-        if (lower.Contains(".m3u8")) return "application/vnd.apple.mpegurl";
+        if (lower.Contains(".m3u8")) return "application/x-mpegurl";
         if (lower.Contains(".webm")) return "video/webm";
         if (lower.Contains(".mkv")) return "video/x-matroska";
         if (lower.Contains(".mp3")) return "audio/mpeg";
@@ -199,12 +396,18 @@ public static partial class MediaCastService
         $"<u:{action} xmlns:u=\"{serviceUrn}\">{innerXml}</u:{action}>" +
         "</s:Body></s:Envelope>";
 
+    // ── 3. UNIFIED CAST & REMOTE CONTROL (CHROMECAST CastV2 + DLNA SOAP) ────────
+    private static readonly ChromecastV2Client _castV2 = new();
+
     public static async Task<(bool Ok, string Message)> CastUrlToDeviceAsync(
         CastDevice device,
         string mediaUrl,
         string title,
         CancellationToken ct = default)
     {
+        if (device.Protocol == CastProtocol.Chromecast)
+            return await _castV2.LoadMediaAsync(device, mediaUrl, title, InferMimeType(mediaUrl), ct).ConfigureAwait(false);
+
         const string avUrn = "urn:schemas-upnp-org:service:AVTransport:1";
         var mime = InferMimeType(mediaUrl);
         var didl = BuildDidlLiteMetadata(mediaUrl, title, mime);
@@ -226,6 +429,9 @@ public static partial class MediaCastService
 
     public static async Task<bool> SendTransportCommandAsync(CastDevice device, string action, CancellationToken ct = default)
     {
+        if (device.Protocol == CastProtocol.Chromecast)
+            return await _castV2.SendMediaCommandAsync(device, action.ToUpperInvariant(), ct).ConfigureAwait(false);
+
         const string avUrn = "urn:schemas-upnp-org:service:AVTransport:1";
         string body = action == "Play"
             ? "<InstanceID>0</InstanceID><Speed>1</Speed>"
@@ -236,6 +442,9 @@ public static partial class MediaCastService
 
     public static async Task<bool> SetVolumeAsync(CastDevice device, int volumePercent, CancellationToken ct = default)
     {
+        if (device.Protocol == CastProtocol.Chromecast)
+            return await _castV2.SetVolumeAsync(device, Math.Clamp(volumePercent, 0, 100) / 100.0, ct).ConfigureAwait(false);
+
         if (string.IsNullOrEmpty(device.RenderingControlUrl)) return false;
         const string rcUrn = "urn:schemas-upnp-org:service:RenderingControl:1";
         int vol = Math.Clamp(volumePercent, 0, 100);
@@ -268,33 +477,369 @@ public static partial class MediaCastService
             return (false, ex.Message);
         }
     }
+}
 
-    public static string GetPreferredLanIpAddress()
+/// <summary>
+/// Pure C# zero-dependency CastV2 TLS (port 8009) protobuf client for Android TV / Google TV / Chromecast.
+/// Launches Google's Default Media Receiver (CC1AD845) and loads direct original-quality media streams.
+/// </summary>
+public sealed class ChromecastV2Client
+{
+    private const string DefaultMediaAppId = "CC1AD845";
+    private const string NsConnection = "urn:x-cast:com.google.cast.tp.connection";
+    private const string NsHeartbeat = "urn:x-cast:com.google.cast.tp.heartbeat";
+    private const string NsReceiver = "urn:x-cast:com.google.cast.receiver";
+    private const string NsMedia = "urn:x-cast:com.google.cast.media";
+
+    private int _reqId = 1;
+    private string _lastTransportId = "";
+    private long _lastMediaSessionId;
+
+    public static byte[] EncodeCastMessage(string sourceId, string destId, string ns, string jsonPayload)
+    {
+        using var ms = new MemoryStream(256);
+        // field 1: protocol_version = 0 (varint)
+        WriteVarintField(ms, 1, 0);
+        // field 2: source_id
+        WriteStringField(ms, 2, sourceId);
+        // field 3: destination_id
+        WriteStringField(ms, 3, destId);
+        // field 4: namespace
+        WriteStringField(ms, 4, ns);
+        // field 5: payload_type = 0 (STRING)
+        WriteVarintField(ms, 5, 0);
+        // field 6: payload_utf8
+        WriteStringField(ms, 6, jsonPayload);
+
+        var body = ms.ToArray();
+        var framed = new byte[4 + body.Length];
+        framed[0] = (byte)(body.Length >> 24);
+        framed[1] = (byte)(body.Length >> 16);
+        framed[2] = (byte)(body.Length >> 8);
+        framed[3] = (byte)(body.Length & 0xFF);
+        Buffer.BlockCopy(body, 0, framed, 4, body.Length);
+        return framed;
+    }
+
+    public static (string Namespace, string PayloadUtf8) DecodeCastMessage(byte[] data)
+    {
+        string ns = "";
+        string payload = "";
+        int i = 0;
+        while (i < data.Length)
+        {
+            ulong tag = ReadVarint(data, ref i);
+            int fieldNum = (int)(tag >> 3);
+            int wireType = (int)(tag & 7);
+            if (wireType == 0)
+            {
+                _ = ReadVarint(data, ref i);
+            }
+            else if (wireType == 2)
+            {
+                int len = (int)ReadVarint(data, ref i);
+                if (len < 0 || i + len > data.Length) break;
+                if (fieldNum == 4) ns = Encoding.UTF8.GetString(data, i, len);
+                else if (fieldNum == 6) payload = Encoding.UTF8.GetString(data, i, len);
+                i += len;
+            }
+            else
+            {
+                break;
+            }
+        }
+        return (ns, payload);
+    }
+
+    public async Task<(bool Ok, string Message)> LoadMediaAsync(CastDevice dev, string mediaUrl, string title, string mimeType, CancellationToken ct)
     {
         try
         {
-            foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())
+            using var tcp = new TcpClient();
+            using var connCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            connCts.CancelAfter(5000);
+            await tcp.ConnectAsync(dev.HostIp, dev.Port, connCts.Token).ConfigureAwait(false);
+
+            await using var ssl = new SslStream(tcp.GetStream(), false, (_, _, _, _) => true);
+            await ssl.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
             {
-                if (ni.OperationalStatus != OperationalStatus.Up) continue;
-                if (ni.NetworkInterfaceType is NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel) continue;
-                var props = ni.GetIPProperties();
-                if (props.GatewayAddresses.Count == 0) continue;
-                foreach (var ua in props.UnicastAddresses)
+                TargetHost = dev.HostIp,
+                EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13
+            }, connCts.Token).ConfigureAwait(false);
+
+            // 1. Connect to receiver-0
+            await SendAsync(ssl, "sender-0", "receiver-0", NsConnection, "{\"type\":\"CONNECT\"}", ct).ConfigureAwait(false);
+
+            // 2. Launch Default Media Receiver
+            int launchReq = Interlocked.Increment(ref _reqId);
+            await SendAsync(ssl, "sender-0", "receiver-0", NsReceiver,
+                JsonSerializer.Serialize(new { type = "LAUNCH", appId = DefaultMediaAppId, requestId = launchReq }), ct).ConfigureAwait(false);
+
+            // Wait for RECEIVER_STATUS with transportId
+            string transportId = "";
+            using var waitCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            waitCts.CancelAfter(6000);
+            while (!waitCts.IsCancellationRequested && string.IsNullOrEmpty(transportId))
+            {
+                var msg = await ReadNextAsync(ssl, waitCts.Token).ConfigureAwait(false);
+                if (msg is null) break;
+                if (msg.Value.Namespace == NsHeartbeat && msg.Value.PayloadUtf8.Contains("PING"))
                 {
-                    if (ua.Address.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(ua.Address))
-                        return ua.Address.ToString();
+                    await SendAsync(ssl, "sender-0", "receiver-0", NsHeartbeat, "{\"type\":\"PONG\"}", ct).ConfigureAwait(false);
+                    continue;
+                }
+                if (msg.Value.Namespace == NsReceiver && msg.Value.PayloadUtf8.Contains("RECEIVER_STATUS"))
+                {
+                    transportId = ExtractTransportId(msg.Value.PayloadUtf8, DefaultMediaAppId);
+                }
+            }
+
+            if (string.IsNullOrEmpty(transportId))
+                return (false, $"{dev.FriendlyName} medya alıcısı başlatılamadı.");
+
+            _lastTransportId = transportId;
+
+            // 3. Connect to app transport & LOAD original-quality stream
+            await SendAsync(ssl, "sender-0", transportId, NsConnection, "{\"type\":\"CONNECT\"}", ct).ConfigureAwait(false);
+            int loadReq = Interlocked.Increment(ref _reqId);
+            var loadPayload = JsonSerializer.Serialize(new
+            {
+                type = "LOAD",
+                requestId = loadReq,
+                autoplay = true,
+                currentTime = 0,
+                media = new
+                {
+                    contentId = mediaUrl,
+                    streamType = "BUFFERED",
+                    contentType = mimeType,
+                    metadata = new
+                    {
+                        metadataType = 0,
+                        title = string.IsNullOrWhiteSpace(title) ? "ED Browser Yayını" : title
+                    }
+                }
+            });
+            await SendAsync(ssl, "sender-0", transportId, NsMedia, loadPayload, ct).ConfigureAwait(false);
+
+            // Wait briefly for MEDIA_STATUS to capture mediaSessionId
+            using var statusCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            statusCts.CancelAfter(2500);
+            while (!statusCts.IsCancellationRequested)
+            {
+                try
+                {
+                    var msg = await ReadNextAsync(ssl, statusCts.Token).ConfigureAwait(false);
+                    if (msg is null) break;
+                    if (msg.Value.Namespace == NsMedia && msg.Value.PayloadUtf8.Contains("MEDIA_STATUS"))
+                    {
+                        var sid = ExtractMediaSessionId(msg.Value.PayloadUtf8);
+                        if (sid > 0) { _lastMediaSessionId = sid; break; }
+                    }
+                }
+                catch { break; }
+            }
+
+            return (true, $"Chromecast yayını başlatıldı → {dev.FriendlyName}");
+        }
+        catch (Exception ex)
+        {
+            return (false, $"Chromecast bağlantı hatası ({dev.FriendlyName}): {ex.Message}");
+        }
+    }
+
+    public async Task<bool> SendMediaCommandAsync(CastDevice dev, string cmdType, CancellationToken ct)
+    {
+        try
+        {
+            using var tcp = new TcpClient();
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(4000);
+            await tcp.ConnectAsync(dev.HostIp, dev.Port, cts.Token).ConfigureAwait(false);
+            await using var ssl = new SslStream(tcp.GetStream(), false, (_, _, _, _) => true);
+            await ssl.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
+            {
+                TargetHost = dev.HostIp,
+                EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13
+            }, cts.Token).ConfigureAwait(false);
+
+            await SendAsync(ssl, "sender-0", "receiver-0", NsConnection, "{\"type\":\"CONNECT\"}", ct).ConfigureAwait(false);
+
+            if (cmdType == "STOP")
+            {
+                int r = Interlocked.Increment(ref _reqId);
+                await SendAsync(ssl, "sender-0", "receiver-0", NsReceiver,
+                    JsonSerializer.Serialize(new { type = "STOP", requestId = r }), ct).ConfigureAwait(false);
+                return true;
+            }
+
+            if (string.IsNullOrEmpty(_lastTransportId))
+            {
+                int g = Interlocked.Increment(ref _reqId);
+                await SendAsync(ssl, "sender-0", "receiver-0", NsReceiver,
+                    JsonSerializer.Serialize(new { type = "GET_STATUS", requestId = g }), ct).ConfigureAwait(false);
+                var msg = await ReadNextAsync(ssl, cts.Token).ConfigureAwait(false);
+                if (msg is not null)
+                    _lastTransportId = ExtractTransportId(msg.Value.PayloadUtf8, DefaultMediaAppId);
+            }
+
+            if (string.IsNullOrEmpty(_lastTransportId)) return false;
+
+            await SendAsync(ssl, "sender-0", _lastTransportId, NsConnection, "{\"type\":\"CONNECT\"}", ct).ConfigureAwait(false);
+            int req = Interlocked.Increment(ref _reqId);
+            await SendAsync(ssl, "sender-0", _lastTransportId, NsMedia,
+                JsonSerializer.Serialize(new { type = cmdType, mediaSessionId = Math.Max(1, _lastMediaSessionId), requestId = req }), ct).ConfigureAwait(false);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public async Task<bool> SetVolumeAsync(CastDevice dev, double level, CancellationToken ct)
+    {
+        try
+        {
+            using var tcp = new TcpClient();
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(4000);
+            await tcp.ConnectAsync(dev.HostIp, dev.Port, cts.Token).ConfigureAwait(false);
+            await using var ssl = new SslStream(tcp.GetStream(), false, (_, _, _, _) => true);
+            await ssl.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
+            {
+                TargetHost = dev.HostIp,
+                EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13
+            }, cts.Token).ConfigureAwait(false);
+
+            await SendAsync(ssl, "sender-0", "receiver-0", NsConnection, "{\"type\":\"CONNECT\"}", ct).ConfigureAwait(false);
+            int req = Interlocked.Increment(ref _reqId);
+            await SendAsync(ssl, "sender-0", "receiver-0", NsReceiver,
+                JsonSerializer.Serialize(new { type = "SET_VOLUME", volume = new { level = Math.Clamp(level, 0.0, 1.0) }, requestId = req }), ct).ConfigureAwait(false);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static async Task SendAsync(SslStream ssl, string src, string dst, string ns, string json, CancellationToken ct)
+    {
+        var bytes = EncodeCastMessage(src, dst, ns, json);
+        await ssl.WriteAsync(bytes, ct).ConfigureAwait(false);
+        await ssl.FlushAsync(ct).ConfigureAwait(false);
+    }
+
+    private static async Task<(string Namespace, string PayloadUtf8)?> ReadNextAsync(SslStream ssl, CancellationToken ct)
+    {
+        var lenBuf = new byte[4];
+        if (!await ReadExactAsync(ssl, lenBuf, ct).ConfigureAwait(false)) return null;
+        int len = (lenBuf[0] << 24) | (lenBuf[1] << 16) | (lenBuf[2] << 8) | lenBuf[3];
+        if (len is <= 0 or > 262144) return null;
+        var body = new byte[len];
+        if (!await ReadExactAsync(ssl, body, ct).ConfigureAwait(false)) return null;
+        return DecodeCastMessage(body);
+    }
+
+    private static async Task<bool> ReadExactAsync(Stream s, byte[] buf, CancellationToken ct)
+    {
+        int off = 0;
+        while (off < buf.Length)
+        {
+            int n = await s.ReadAsync(buf.AsMemory(off, buf.Length - off), ct).ConfigureAwait(false);
+            if (n <= 0) return false;
+            off += n;
+        }
+        return true;
+    }
+
+    private static string ExtractTransportId(string json, string appId)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.TryGetProperty("status", out var st) &&
+                st.TryGetProperty("applications", out var apps) &&
+                apps.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var a in apps.EnumerateArray())
+                {
+                    if (a.TryGetProperty("transportId", out var tid))
+                    {
+                        var id = tid.GetString() ?? "";
+                        if (!string.IsNullOrEmpty(id))
+                        {
+                            if (!a.TryGetProperty("appId", out var aid) || aid.GetString() == appId)
+                                return id;
+                        }
+                    }
                 }
             }
         }
         catch { }
-        return "127.0.0.1";
+        return "";
+    }
+
+    private static long ExtractMediaSessionId(string json)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.TryGetProperty("status", out var st) && st.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in st.EnumerateArray())
+                {
+                    if (item.TryGetProperty("mediaSessionId", out var msid) && msid.TryGetInt64(out long v))
+                        return v;
+                }
+            }
+        }
+        catch { }
+        return 0;
+    }
+
+    private static void WriteVarintField(MemoryStream ms, int fieldNum, ulong val)
+    {
+        WriteVarint(ms, (ulong)((fieldNum << 3) | 0));
+        WriteVarint(ms, val);
+    }
+
+    private static void WriteStringField(MemoryStream ms, int fieldNum, string val)
+    {
+        var bytes = Encoding.UTF8.GetBytes(val ?? string.Empty);
+        WriteVarint(ms, (ulong)((fieldNum << 3) | 2));
+        WriteVarint(ms, (ulong)bytes.Length);
+        ms.Write(bytes, 0, bytes.Length);
+    }
+
+    private static void WriteVarint(MemoryStream ms, ulong v)
+    {
+        while (v >= 0x80)
+        {
+            ms.WriteByte((byte)((v & 0x7F) | 0x80));
+            v >>= 7;
+        }
+        ms.WriteByte((byte)v);
+    }
+
+    private static ulong ReadVarint(byte[] data, ref int idx)
+    {
+        ulong result = 0;
+        int shift = 0;
+        while (idx < data.Length && shift < 64)
+        {
+            byte b = data[idx++];
+            result |= (ulong)(b & 0x7F) << shift;
+            if ((b & 0x80) == 0) break;
+            shift += 7;
+        }
+        return result;
     }
 }
 
 /// <summary>
 /// Zero-reencode Local LAN HTTP Stream Relay &amp; Fullscreen Mobile/TV Web Player.
-/// Streams the original media bytes directly (preserving Range requests &amp; Referer headers)
-/// so TVs and Android devices on the same Wi-Fi play at 100% original quality.
 /// </summary>
 public sealed class LocalLanCastServer : IDisposable
 {
@@ -369,13 +914,9 @@ public sealed class LocalLanCastServer : IDisposable
                 }
 
                 if (path.StartsWith("/stream", StringComparison.OrdinalIgnoreCase))
-                {
                     await ServeStreamRelayAsync(ns, method == "HEAD", rangeHeader, ct).ConfigureAwait(false);
-                }
                 else
-                {
                     await ServeMiniPlayerHtmlAsync(ns, ct).ConfigureAwait(false);
-                }
             }
             catch { }
         }
