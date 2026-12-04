@@ -66,8 +66,19 @@ public sealed class LocalVpnRouterService : IDisposable
         {
             if (_listener is not null) return;
             _cts = new CancellationTokenSource();
-            _listener = new TcpListener(IPAddress.Loopback, 0);
-            _listener.Start(128);
+            // Prefer deterministic loopback port so restarting ED Browser reuses the exact same
+            // --proxy-server argument on the shared WebView2 UserDataFolder (prevents 0x8007139F).
+            try
+            {
+                _listener = new TcpListener(IPAddress.Loopback, 18745);
+                _listener.Start(128);
+            }
+            catch
+            {
+                try { _listener?.Stop(); } catch { }
+                _listener = new TcpListener(IPAddress.Loopback, 0);
+                _listener.Start(128);
+            }
             ListenPort = ((IPEndPoint)_listener.LocalEndpoint).Port;
             _ = Task.Run(() => AcceptLoopAsync(_listener, _cts.Token));
         }

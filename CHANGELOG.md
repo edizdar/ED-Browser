@@ -2,6 +2,15 @@
 
 ---
 
+## v5.2.7 — WebView2 `0x8007139F` ("Hata" Sekmesi) Kalıcı Düzeltmesi & Otomatik Oturum Kurtarma
+- 🛠️ **WebView2 `0x8007139F` Çakışma Koruması (`Services/LocalVpnRouterService.cs`, `Services/BrowserContext.cs`, `UI/BrowserTab.cs`):**
+  - Birden fazla ED Browser kopyası açıldığında veya eski bir `msedgewebview2` işlemi profil klasörünü farklı yerel proxy portuyla kilitlediğinde sekmelerin **"Hata"** verip boş kalmasına yol açan `COMException (0x8007139F)` sorunu kalıcı olarak çözüldü:
+    1. `LocalVpnRouterService` artık varsayılan olarak sabit yerel port (`18745`) kullanır (doluysa otomatik yedek porta geçer), böylece yeniden başlatmalarda aynı `--proxy-server` argümanı korunur.
+    2. `EnsureCoreWebView2Async` sırasında `0x8007139F` algılanırsa otomatik olarak izole oturum klasörüne (`WebView2_s<PID>`) geçip sekmeyi sıfır kesintiyle kurtarır.
+    3. Açılışta eski kapanmış oturumların `WebView2_s*` artık klasörleri otomatik temizlenir.
+
+---
+
 ## v5.2.6 — Tarayıcıyı Kilitlemeyen Arka Plan TV Yayını & Aktif Yayın Üst Çubuğu
 - 📺 **Kilitlemeyen (`Non-Modal`) Yayın Penceresi & Otomatik Gizleme (`UI/CastToTvDialog.cs`, `UI/MainForm.cs`):**
   - TV'ye bağlantı kurulduğu anda yayın penceresi otomatik arka plana gizlenir; tarayıcıda gezinmeye, sekme değiştirmeye ve tüm bilgisayarı kullanmaya kesintisiz devam edebilirsin.

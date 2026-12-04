@@ -163,7 +163,18 @@ public sealed class BrowserTab : IDisposable
             }
             else
             {
-                await wv.EnsureCoreWebView2Async(env);
+                try
+                {
+                    await wv.EnsureCoreWebView2Async(env);
+                }
+                catch (System.Runtime.InteropServices.COMException comEx) when (comEx.HResult == unchecked((int)0x8007139F))
+                {
+                    // Another instance or lingering msedgewebview2 holds the default UserDataFolder with different args.
+                    // Recover seamlessly using an isolated per-PID session folder!
+                    var fallbackEnv = await _ctx.CreateFallbackSessionEnvironmentAsync();
+                    if (_disposed || wv.IsDisposed) return;
+                    await wv.EnsureCoreWebView2Async(fallbackEnv);
+                }
             }
             if (_disposed) return;
 

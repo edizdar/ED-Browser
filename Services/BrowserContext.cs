@@ -42,6 +42,52 @@ public sealed class BrowserContext
         History = Storage.LoadHistory();
         Downloads = Storage.LoadDownloads();
         Shortcuts = Storage.LoadShortcuts();
+        CleanupStaleSessionFolders();
+    }
+
+    private void CleanupStaleSessionFolders()
+    {
+        try
+        {
+            foreach (var dir in Directory.GetDirectories(Storage.DataDirectory, "WebView2_s*"))
+            {
+                var name = Path.GetFileName(dir);
+                if (name.Length > 10 && int.TryParse(name[10..], out int pid))
+                {
+                    if (pid == Environment.ProcessId) continue;
+                    bool alive = false;
+                    try { using var p = System.Diagnostics.Process.GetProcessById(pid); alive = !p.HasExited; } catch { }
+                    if (!alive)
+                    {
+                        try { Directory.Delete(dir, recursive: true); } catch { }
+                    }
+                }
+            }
+        }
+        catch { }
+    }
+
+    public async Task<CoreWebView2Environment> CreateFallbackSessionEnvironmentAsync()
+    {
+        await _envLock.WaitAsync();
+        try
+        {
+            var args = BuildBrowserArguments(Settings, VpnRouter.ListenPort);
+            var options = new CoreWebView2EnvironmentOptions(args)
+            {
+                Language = "tr-TR",
+                AreBrowserExtensionsEnabled = true
+            };
+            var fallbackDir = Path.Combine(Storage.DataDirectory, $"WebView2_s{Environment.ProcessId}");
+            Directory.CreateDirectory(fallbackDir);
+            var env = await CoreWebView2Environment.CreateAsync(null, fallbackDir, options);
+            _sharedEnv = env;
+            return env;
+        }
+        finally
+        {
+            _envLock.Release();
+        }
     }
 
     public async Task<CoreWebView2Environment> GetSharedEnvironmentAsync(string? userDataOverride = null)
