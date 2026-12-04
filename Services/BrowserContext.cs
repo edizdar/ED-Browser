@@ -68,6 +68,50 @@ public sealed class BrowserContext
         catch { }
     }
 
+    private static string? FindInstalledEdgeBrowserFolder()
+    {
+        var candidates = new[]
+        {
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Microsoft", "Edge", "Application"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Microsoft", "Edge", "Application"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "Edge", "Application")
+        };
+        foreach (var root in candidates)
+        {
+            try
+            {
+                if (!Directory.Exists(root)) continue;
+                var verDir = Directory.GetDirectories(root)
+                    .Where(d => File.Exists(Path.Combine(d, "msedge.dll")))
+                    .OrderByDescending(d => d)
+                    .FirstOrDefault();
+                if (!string.IsNullOrEmpty(verDir))
+                    return verDir;
+            }
+            catch { }
+        }
+        return null;
+    }
+
+    private static async Task<CoreWebView2Environment> CreateEnvWithEdgeFallbackAsync(string userData, CoreWebView2EnvironmentOptions? options)
+    {
+        try
+        {
+            return options is null
+                ? await CoreWebView2Environment.CreateAsync(null, userData)
+                : await CoreWebView2Environment.CreateAsync(null, userData, options);
+        }
+        catch (WebView2RuntimeNotFoundException)
+        {
+            var edgeDir = FindInstalledEdgeBrowserFolder();
+            if (string.IsNullOrEmpty(edgeDir))
+                throw;
+            return options is null
+                ? await CoreWebView2Environment.CreateAsync(edgeDir, userData)
+                : await CoreWebView2Environment.CreateAsync(edgeDir, userData, options);
+        }
+    }
+
     public async Task<CoreWebView2Environment> CreateFallbackSessionEnvironmentAsync(bool minimalOptions = false)
     {
         await _envLock.WaitAsync();
@@ -80,7 +124,7 @@ public sealed class BrowserContext
             CoreWebView2Environment env;
             if (minimalOptions)
             {
-                env = await CoreWebView2Environment.CreateAsync(null, fallbackDir);
+                env = await CreateEnvWithEdgeFallbackAsync(fallbackDir, null);
             }
             else
             {
@@ -90,7 +134,7 @@ public sealed class BrowserContext
                     Language = "tr-TR",
                     AreBrowserExtensionsEnabled = true
                 };
-                env = await CoreWebView2Environment.CreateAsync(null, fallbackDir, options);
+                env = await CreateEnvWithEdgeFallbackAsync(fallbackDir, options);
             }
             _sharedEnv = env;
             return env;
@@ -120,7 +164,7 @@ public sealed class BrowserContext
             };
 
             var userData = userDataOverride ?? Storage.WebViewUserDataDirectory;
-            var env = await CoreWebView2Environment.CreateAsync(null, userData, options);
+            var env = await CreateEnvWithEdgeFallbackAsync(userData, options);
             if (userDataOverride is null)
                 _sharedEnv = env;
             return env;

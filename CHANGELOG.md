@@ -2,6 +2,17 @@
 
 ---
 
+## v5.2.9 — Evrensel Windows 10/11 WebView2 SDK Uyumluluğu (`WebView2RuntimeNotFoundException` Kesin Çözümü)
+- 🌍 **Evrensel WebView2 SDK (`1.0.2592.51` — Edge 126+ Uyumlu) (`EDBrowser.csproj`):**
+  - Önceki sürümlerde derleme paketi `Microsoft.Web.WebView2 1.0.4370.26` olduğu için yalnızca en yeni Edge/WebView2 `158+` kurulu bilgisayarlarda açılıyor, standart Windows 10/11 bilgisayarlarda **`WebView2RuntimeNotFoundException (0x80131500)`** hatası veriyordu.
+  - SDK sürümü evrensel uyumlu **`1.0.2592.51`** sürümüne çekilerek **Edge/WebView2 126 ve üzeri tüm Windows 10/11 bilgisayarlarda** ek kurulum gerektirmeden tek tıkla açılması sağlandı.
+- 🔄 **Otomatik Kurulu Microsoft Edge Yedek Motoru (`Services/BrowserContext.cs`):**
+  - Bir bilgisayarda bağımsız WebView2 Runtime kayıt anahtarı eksik veya bozuk olsa bile ED Browser otomatik olarak sistemde kurulu `Microsoft Edge` (`msedge.dll`) klasörünü bulup motoru onun üzerinden başlatır.
+- 💾 **Evrensel Sayfayı Farklı Kaydet (`UI/BrowserTab.cs`):**
+  - `ShowSaveAsUIAsync` bağımlılığı kaldırılıp tüm WebView2 sürümleriyle çalışan yerel `.mhtml` (CDP `Page.captureSnapshot`) ve `.html` kaydetme penceresi eklendi.
+
+---
+
 ## v5.2.8 — 3 Kademeli WebView2 Otomatik Kurtarma & Farklı Bilgisayar Uyumluluk Güvencesi
 - 🛡️ **3 Kademeli WebView2 Başlatma & Kontrol Yenileme (`UI/BrowserTab.cs`, `Services/BrowserContext.cs`):**
   - **1. Kademe:** Sabit yerel port (`18745`) ile standart başlatma.

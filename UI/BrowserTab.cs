@@ -1242,7 +1242,33 @@ public sealed class BrowserTab : IDisposable
     public async Task SavePageAsAsync()
     {
         if (WebView?.CoreWebView2 is null) return;
-        try { await WebView.CoreWebView2.ShowSaveAsUIAsync(); }
+        try
+        {
+            var safeTitle = string.Concat((Title ?? "sayfa").Where(c => !Path.GetInvalidFileNameChars().Contains(c))).Trim();
+            if (string.IsNullOrWhiteSpace(safeTitle)) safeTitle = "sayfa";
+            using var sfd = new SaveFileDialog
+            {
+                Title = "Sayfayı Farklı Kaydet",
+                Filter = "Web Sayfası, Tek Dosya (*.mhtml)|*.mhtml|HTML Dosyası (*.html)|*.html",
+                FileName = safeTitle + ".mhtml"
+            };
+            if (sfd.ShowDialog() != DialogResult.OK) return;
+
+            if (sfd.FileName.EndsWith(".mhtml", StringComparison.OrdinalIgnoreCase))
+            {
+                var snapJson = await WebView.CoreWebView2.CallDevToolsProtocolMethodAsync("Page.captureSnapshot", "{\"format\":\"mhtml\"}");
+                using var doc = System.Text.Json.JsonDocument.Parse(snapJson);
+                if (doc.RootElement.TryGetProperty("data", out var dataProp) && dataProp.GetString() is string mhtml)
+                {
+                    await File.WriteAllTextAsync(sfd.FileName, mhtml, System.Text.Encoding.UTF8);
+                    return;
+                }
+            }
+
+            var htmlJson = await WebView.CoreWebView2.ExecuteScriptAsync("document.documentElement.outerHTML");
+            var html = System.Text.Json.JsonSerializer.Deserialize<string>(htmlJson) ?? string.Empty;
+            await File.WriteAllTextAsync(sfd.FileName, html, System.Text.Encoding.UTF8);
+        }
         catch { }
     }
 
