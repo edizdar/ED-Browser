@@ -123,11 +123,8 @@ public sealed class BrowserTab : IDisposable
         StateChanged?.Invoke(this);
     }
 
-    public async Task EnsureWebViewAsync()
+    private WebView2 CreateAttachedWebViewControl()
     {
-        if (_disposed || WebView is not null)
-            return;
-
         var wv = new WebView2
         {
             Dock = DockStyle.Fill,
@@ -136,7 +133,6 @@ public sealed class BrowserTab : IDisposable
                 ? Color.White
                 : Color.FromArgb(12, 12, 20)
         };
-
         WebView = wv;
         ((System.ComponentModel.ISupportInitialize)wv).BeginInit();
         _hostContainer.Controls.Add(wv);
@@ -144,39 +140,74 @@ public sealed class BrowserTab : IDisposable
         wv.BringToFront();
         wv.CreateControl();
         _ = wv.Handle;
+        return wv;
+    }
+
+    private void DetachAndDisposeWebView(WebView2? wv)
+    {
+        if (wv is null) return;
+        try { _hostContainer.Controls.Remove(wv); } catch { }
+        try { wv.Dispose(); } catch { }
+        if (WebView == wv) WebView = null;
+    }
+
+    public async Task EnsureWebViewAsync()
+    {
+        if (_disposed || WebView is not null)
+            return;
+
+        var wv = CreateAttachedWebViewControl();
 
         try
         {
-            var env = await _ctx.GetSharedEnvironmentAsync(_incognito ? _incognitoDir : null);
-            if (_disposed || wv.IsDisposed) return;
-            if (!wv.IsHandleCreated)
+            async Task InitOnControlAsync(WebView2 targetWv, CoreWebView2Environment env)
             {
-                wv.CreateControl();
-                _ = wv.Handle;
+                if (_disposed || targetWv.IsDisposed) return;
+                if (!targetWv.IsHandleCreated)
+                {
+                    targetWv.CreateControl();
+                    _ = targetWv.Handle;
+                }
+                if (_incognito)
+                {
+                    var ctrlOpts = env.CreateCoreWebView2ControllerOptions();
+                    ctrlOpts.IsInPrivateModeEnabled = true;
+                    await targetWv.EnsureCoreWebView2Async(env, ctrlOpts);
+                }
+                else
+                {
+                    await targetWv.EnsureCoreWebView2Async(env);
+                }
             }
 
-            if (_incognito)
+            try
             {
-                var ctrlOpts = env.CreateCoreWebView2ControllerOptions();
-                ctrlOpts.IsInPrivateModeEnabled = true;
-                await wv.EnsureCoreWebView2Async(env, ctrlOpts);
+                // Tier 1: Standard shared environment (deterministic port 18745)
+                var env = await _ctx.GetSharedEnvironmentAsync(_incognito ? _incognitoDir : null);
+                await InitOnControlAsync(wv, env);
             }
-            else
+            catch (Exception tier1Ex) when (!_disposed)
             {
+                // Tier 2: Recreate a brand-new WebView2 control + isolated per-PID session folder
+                // (Recovers cleanly from 0x8007139F UserDataFolder lock / multi-instance / stale msedgewebview2)
                 try
                 {
-                    await wv.EnsureCoreWebView2Async(env);
+                    DetachAndDisposeWebView(wv);
+                    wv = CreateAttachedWebViewControl();
+                    var fallbackEnv = await _ctx.CreateFallbackSessionEnvironmentAsync(minimalOptions: false);
+                    await InitOnControlAsync(wv, fallbackEnv);
                 }
-                catch (System.Runtime.InteropServices.COMException comEx) when (comEx.HResult == unchecked((int)0x8007139F))
+                catch when (!_disposed)
                 {
-                    // Another instance or lingering msedgewebview2 holds the default UserDataFolder with different args.
-                    // Recover seamlessly using an isolated per-PID session folder!
-                    var fallbackEnv = await _ctx.CreateFallbackSessionEnvironmentAsync();
-                    if (_disposed || wv.IsDisposed) return;
-                    await wv.EnsureCoreWebView2Async(fallbackEnv);
+                    // Tier 3: Recreate WebView2 control with ZERO custom flags (guaranteed maximum compatibility)
+                    DetachAndDisposeWebView(wv);
+                    wv = CreateAttachedWebViewControl();
+                    var minEnv = await _ctx.CreateFallbackSessionEnvironmentAsync(minimalOptions: true);
+                    await InitOnControlAsync(wv, minEnv);
+                    _ = tier1Ex;
                 }
             }
-            if (_disposed) return;
+            if (_disposed || wv.CoreWebView2 is null) return;
 
             var core = wv.CoreWebView2;
             core.Settings.AreDefaultContextMenusEnabled = true;
@@ -317,9 +348,46 @@ public sealed class BrowserTab : IDisposable
             {
                 var logPath = Path.Combine(_ctx.Storage.DataDirectory, "edbrowser.log");
                 File.AppendAllText(logPath,
-                    $"[{DateTime.Now:O}] WebView2 init error (wvHandle={wv.IsHandleCreated}:{wv.Handle}, hostCreated={_hostContainer.IsHandleCreated}): {ex}\n");
+                    $"[{DateTime.Now:O}] WebView2 init error (3-tier exhausted): {ex}\n");
             }
             catch { }
+
+            try
+            {
+                DetachAndDisposeWebView(wv);
+                var errPanel = new Panel { Dock = DockStyle.Fill, BackColor = Color.FromArgb(16, 18, 28), Padding = new Padding(40) };
+                var errLbl = new Label
+                {
+                    Dock = DockStyle.Top,
+                    Height = 120,
+                    ForeColor = Color.FromArgb(248, 113, 113),
+                    Font = new Font("Segoe UI", 10.5f, FontStyle.Bold),
+                    Text = $"WebView2 motoru başlatılamadı ({ex.GetType().Name}: 0x{ex.HResult:X8}).\n\n" +
+                           "Bu bilgisayarda Microsoft Edge WebView2 Runtime eksik veya bozuk olabilir.\n" +
+                           "Aşağıdaki düğmeden WebView2 Runtime'ı onarıp ED Browser'ı yeniden başlatabilirsiniz.",
+                    UseMnemonic = false
+                };
+                var dlBtn = new Button
+                {
+                    Text = "Microsoft Edge WebView2 Runtime İndir / Onar",
+                    Location = new Point(40, 170),
+                    Size = new Size(340, 38),
+                    BackColor = Color.FromArgb(56, 189, 248),
+                    ForeColor = Color.FromArgb(12, 14, 22),
+                    FlatStyle = FlatStyle.Flat,
+                    Font = new Font("Segoe UI", 9.5f, FontStyle.Bold)
+                };
+                dlBtn.Click += (_, _) =>
+                {
+                    try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("https://go.microsoft.com/fwlink/p/?LinkId=2124703") { UseShellExecute = true }); } catch { }
+                };
+                errPanel.Controls.Add(dlBtn);
+                errPanel.Controls.Add(errLbl);
+                _hostContainer.Controls.Add(errPanel);
+                errPanel.BringToFront();
+            }
+            catch { }
+            StateChanged?.Invoke(this);
         }
     }
 

@@ -2,6 +2,15 @@
 
 ---
 
+## v5.2.8 — 3 Kademeli WebView2 Otomatik Kurtarma & Farklı Bilgisayar Uyumluluk Güvencesi
+- 🛡️ **3 Kademeli WebView2 Başlatma & Kontrol Yenileme (`UI/BrowserTab.cs`, `Services/BrowserContext.cs`):**
+  - **1. Kademe:** Sabit yerel port (`18745`) ile standart başlatma.
+  - **2. Kademe:** Profil kilidi veya `0x8007139F` hatası oluşursa bozulan `WebView2` kontrolünü tamamen imha edip **yeni kontrol + izole oturum klasörü (`WebView2_s<PID>`)** ile sıfırdan başlatır.
+  - **3. Kademe:** Farklı Windows bilgisayarlarda özel Chromium bayrakları veya eski WebView2 Runtime nedeniyle hata oluşursa **sıfır özel bayrakla en saf uyumluluk modunda (`WebView2_min<PID>`)** otomatik başlatır.
+  - Tüm kademeler başarısız olursa (ör. sistemde WebView2 Runtime hiç kurulu değilse) boş siyah ekran yerine Türkçe hata kodu + tek tıkla **"Microsoft Edge WebView2 Runtime İndir / Onar"** ekranı gösterir.
+
+---
+
 ## v5.2.7 — WebView2 `0x8007139F` ("Hata" Sekmesi) Kalıcı Düzeltmesi & Otomatik Oturum Kurtarma
 - 🛠️ **WebView2 `0x8007139F` Çakışma Koruması (`Services/LocalVpnRouterService.cs`, `Services/BrowserContext.cs`, `UI/BrowserTab.cs`):**
   - Birden fazla ED Browser kopyası açıldığında veya eski bir `msedgewebview2` işlemi profil klasörünü farklı yerel proxy portuyla kilitlediğinde sekmelerin **"Hata"** verip boş kalmasına yol açan `COMException (0x8007139F)` sorunu kalıcı olarak çözüldü:

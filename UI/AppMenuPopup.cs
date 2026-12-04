@@ -7,7 +7,7 @@ namespace EDBrowser.UI;
 
 public sealed class AppMenuState
 {
-    public string Version { get; init; } = "5.2.7";
+    public string Version { get; init; } = "5.2.8";
     public long TotalRamMb { get; init; }
     public bool IsDarkTheme { get; init; } = true;
     public bool AdBlockEnabled { get; init; } = true;

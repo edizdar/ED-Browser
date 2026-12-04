@@ -49,10 +49,11 @@ public sealed class BrowserContext
     {
         try
         {
-            foreach (var dir in Directory.GetDirectories(Storage.DataDirectory, "WebView2_s*"))
+            foreach (var dir in Directory.GetDirectories(Storage.DataDirectory, "WebView2_*"))
             {
                 var name = Path.GetFileName(dir);
-                if (name.Length > 10 && int.TryParse(name[10..], out int pid))
+                var digits = new string(name.SkipWhile(c => !char.IsDigit(c)).ToArray());
+                if (int.TryParse(digits, out int pid))
                 {
                     if (pid == Environment.ProcessId) continue;
                     bool alive = false;
@@ -67,20 +68,30 @@ public sealed class BrowserContext
         catch { }
     }
 
-    public async Task<CoreWebView2Environment> CreateFallbackSessionEnvironmentAsync()
+    public async Task<CoreWebView2Environment> CreateFallbackSessionEnvironmentAsync(bool minimalOptions = false)
     {
         await _envLock.WaitAsync();
         try
         {
-            var args = BuildBrowserArguments(Settings, VpnRouter.ListenPort);
-            var options = new CoreWebView2EnvironmentOptions(args)
-            {
-                Language = "tr-TR",
-                AreBrowserExtensionsEnabled = true
-            };
-            var fallbackDir = Path.Combine(Storage.DataDirectory, $"WebView2_s{Environment.ProcessId}");
+            var suffix = minimalOptions ? $"WebView2_min{Environment.ProcessId}" : $"WebView2_s{Environment.ProcessId}";
+            var fallbackDir = Path.Combine(Storage.DataDirectory, suffix);
             Directory.CreateDirectory(fallbackDir);
-            var env = await CoreWebView2Environment.CreateAsync(null, fallbackDir, options);
+
+            CoreWebView2Environment env;
+            if (minimalOptions)
+            {
+                env = await CoreWebView2Environment.CreateAsync(null, fallbackDir);
+            }
+            else
+            {
+                var args = BuildBrowserArguments(Settings, VpnRouter.ListenPort);
+                var options = new CoreWebView2EnvironmentOptions(args)
+                {
+                    Language = "tr-TR",
+                    AreBrowserExtensionsEnabled = true
+                };
+                env = await CoreWebView2Environment.CreateAsync(null, fallbackDir, options);
+            }
             _sharedEnv = env;
             return env;
         }
