@@ -49,6 +49,8 @@ public sealed class BrowserTab : IDisposable
     private readonly List<string> _detectedMediaStreams = new();
 
     private bool _disposed;
+    private bool _autoInstallAttempted;
+    private Panel? _statusOverlayPanel;
 
     public event Action<BrowserTab>? StateChanged;
     public event Action<BrowserTab, string>? OpenNewTabRequested;
@@ -341,6 +343,117 @@ public sealed class BrowserTab : IDisposable
                 core.Navigate(target);
             }
         }
+        catch (WebView2RuntimeNotFoundException) when (!_disposed && !_autoInstallAttempted)
+        {
+            _autoInstallAttempted = true;
+            Title = "Motor Kuruluyor...";
+            StateChanged?.Invoke(this);
+            DetachAndDisposeWebView(wv);
+
+            var panel = new Panel { Dock = DockStyle.Fill, BackColor = Color.FromArgb(16, 18, 28), Padding = new Padding(44) };
+            var titleLbl = new Label
+            {
+                Location = new Point(44, 44),
+                Size = new Size(760, 34),
+                ForeColor = Color.FromArgb(56, 189, 248),
+                Font = new Font("Segoe UI", 13f, FontStyle.Bold),
+                Text = "WebView2 Tarayıcı Motoru Otomatik Kuruluyor…",
+                UseMnemonic = false
+            };
+            var descLbl = new Label
+            {
+                Location = new Point(44, 86),
+                Size = new Size(760, 48),
+                ForeColor = Color.FromArgb(203, 213, 225),
+                Font = new Font("Segoe UI", 9.75f),
+                Text = "Bu bilgisayarda Microsoft Edge WebView2 Runtime eksik. ED Browser resmi Microsoft kurucusunu (~1.8 MB) arka planda indirip tek seferlik kuruyor; tamamlandığında sayfa otomatik açılacaktır.",
+                UseMnemonic = false
+            };
+            var bar = new ProgressBar
+            {
+                Location = new Point(44, 146),
+                Size = new Size(460, 12),
+                Style = ProgressBarStyle.Marquee,
+                MarqueeAnimationSpeed = 28
+            };
+            var statusLbl = new Label
+            {
+                Location = new Point(44, 170),
+                Size = new Size(760, 26),
+                ForeColor = Color.FromArgb(148, 163, 184),
+                Font = new Font("Segoe UI", 9f),
+                Text = "Hazırlanıyor…",
+                UseMnemonic = false
+            };
+            panel.Controls.AddRange(new Control[] { titleLbl, descLbl, bar, statusLbl });
+            RemoveStatusOverlay();
+            _statusOverlayPanel = panel;
+            _hostContainer.Controls.Add(panel);
+            panel.BringToFront();
+
+            var (ok, msg) = await BrowserContext.EnsureWebView2RuntimeInstalledAsync(progress =>
+            {
+                if (_disposed || statusLbl.IsDisposed) return;
+                try { statusLbl.BeginInvoke(() => { if (!statusLbl.IsDisposed) statusLbl.Text = progress; }); } catch { }
+            });
+
+            if (_disposed) return;
+
+            if (ok)
+            {
+                RemoveStatusOverlay();
+                _ctx.ResetSharedEnvironment();
+                await EnsureWebViewAsync();
+                return;
+            }
+
+            Title = "Hata";
+            bar.Visible = false;
+            titleLbl.ForeColor = Color.FromArgb(248, 113, 113);
+            titleLbl.Text = "WebView2 Otomatik Kurulumu Tamamlanamadı";
+            statusLbl.ForeColor = Color.FromArgb(248, 113, 113);
+            statusLbl.Text = msg;
+
+            var retryBtn = new Button
+            {
+                Text = "Tekrar Dene (Otomatik Kur)",
+                Location = new Point(44, 212),
+                Size = new Size(230, 38),
+                BackColor = Color.FromArgb(56, 189, 248),
+                ForeColor = Color.FromArgb(12, 14, 22),
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
+                Cursor = Cursors.Hand
+            };
+            retryBtn.FlatAppearance.BorderSize = 0;
+            retryBtn.Click += async (_, _) =>
+            {
+                _autoInstallAttempted = false;
+                RemoveStatusOverlay();
+                await EnsureWebViewAsync();
+            };
+
+            var manualBtn = new Button
+            {
+                Text = "Tarayıcıda İndir (Manuel)",
+                Location = new Point(286, 212),
+                Size = new Size(210, 38),
+                BackColor = Color.FromArgb(30, 34, 52),
+                ForeColor = Color.FromArgb(226, 232, 240),
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("Segoe UI", 9.25f, FontStyle.Bold),
+                Cursor = Cursors.Hand
+            };
+            manualBtn.FlatAppearance.BorderColor = Color.FromArgb(56, 62, 92);
+            manualBtn.Click += (_, _) =>
+            {
+                try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(BrowserContext.WebView2BootstrapperUrl) { UseShellExecute = true }); } catch { }
+            };
+
+            panel.Controls.Add(retryBtn);
+            panel.Controls.Add(manualBtn);
+            StateChanged?.Invoke(this);
+        }
         catch (Exception ex)
         {
             Title = "Hata";
@@ -355,6 +468,7 @@ public sealed class BrowserTab : IDisposable
             try
             {
                 DetachAndDisposeWebView(wv);
+                RemoveStatusOverlay();
                 var errPanel = new Panel { Dock = DockStyle.Fill, BackColor = Color.FromArgb(16, 18, 28), Padding = new Padding(40) };
                 var errLbl = new Label
                 {
@@ -364,31 +478,48 @@ public sealed class BrowserTab : IDisposable
                     Font = new Font("Segoe UI", 10.5f, FontStyle.Bold),
                     Text = $"WebView2 motoru başlatılamadı ({ex.GetType().Name}: 0x{ex.HResult:X8}).\n\n" +
                            "Bu bilgisayarda Microsoft Edge WebView2 Runtime eksik veya bozuk olabilir.\n" +
-                           "Aşağıdaki düğmeden WebView2 Runtime'ı onarıp ED Browser'ı yeniden başlatabilirsiniz.",
+                           "Aşağıdaki düğmeden WebView2 Runtime'ı otomatik kurabilir veya onarabilirsiniz.",
                     UseMnemonic = false
                 };
                 var dlBtn = new Button
                 {
-                    Text = "Microsoft Edge WebView2 Runtime İndir / Onar",
+                    Text = "WebView2 Runtime'ı Otomatik Kur / Onar",
                     Location = new Point(40, 170),
-                    Size = new Size(340, 38),
+                    Size = new Size(320, 38),
                     BackColor = Color.FromArgb(56, 189, 248),
                     ForeColor = Color.FromArgb(12, 14, 22),
                     FlatStyle = FlatStyle.Flat,
-                    Font = new Font("Segoe UI", 9.5f, FontStyle.Bold)
+                    Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
+                    Cursor = Cursors.Hand
                 };
-                dlBtn.Click += (_, _) =>
+                dlBtn.FlatAppearance.BorderSize = 0;
+                dlBtn.Click += async (_, _) =>
                 {
-                    try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("https://go.microsoft.com/fwlink/p/?LinkId=2124703") { UseShellExecute = true }); } catch { }
+                    _autoInstallAttempted = false;
+                    RemoveStatusOverlay();
+                    await EnsureWebViewAsync();
                 };
                 errPanel.Controls.Add(dlBtn);
                 errPanel.Controls.Add(errLbl);
+                _statusOverlayPanel = errPanel;
                 _hostContainer.Controls.Add(errPanel);
                 errPanel.BringToFront();
             }
             catch { }
             StateChanged?.Invoke(this);
         }
+    }
+
+    private void RemoveStatusOverlay()
+    {
+        if (_statusOverlayPanel is null) return;
+        try
+        {
+            _hostContainer.Controls.Remove(_statusOverlayPanel);
+            _statusOverlayPanel.Dispose();
+        }
+        catch { }
+        _statusOverlayPanel = null;
     }
 
     private void OnBasicAuthRequested(object? sender, CoreWebView2BasicAuthenticationRequestedEventArgs e)

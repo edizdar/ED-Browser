@@ -68,13 +68,18 @@ public sealed class BrowserContext
         catch { }
     }
 
-    private static string? FindInstalledEdgeBrowserFolder()
+    private static readonly SemaphoreSlim _runtimeInstallLock = new(1, 1);
+    public const string WebView2BootstrapperUrl = "https://go.microsoft.com/fwlink/p/?LinkId=2124703";
+
+    public static string? FindInstalledWebView2Folder()
     {
         var candidates = new[]
         {
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Microsoft", "Edge", "Application"),
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Microsoft", "Edge", "Application"),
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "Edge", "Application")
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Microsoft", "EdgeWebView", "Application"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Microsoft", "EdgeWebView", "Application"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "EdgeWebView", "Application"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Microsoft", "EdgeCore"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Microsoft", "EdgeCore")
         };
         foreach (var root in candidates)
         {
@@ -82,8 +87,8 @@ public sealed class BrowserContext
             {
                 if (!Directory.Exists(root)) continue;
                 var verDir = Directory.GetDirectories(root)
-                    .Where(d => File.Exists(Path.Combine(d, "msedge.dll")))
-                    .OrderByDescending(d => d)
+                    .Where(d => File.Exists(Path.Combine(d, "msedgewebview2.exe")))
+                    .OrderByDescending(d => Version.TryParse(Path.GetFileName(d), out var v) ? v : new Version(0, 0))
                     .FirstOrDefault();
                 if (!string.IsNullOrEmpty(verDir))
                     return verDir;
@@ -92,6 +97,75 @@ public sealed class BrowserContext
         }
         return null;
     }
+
+    public static bool IsWebView2RuntimeAvailable()
+    {
+        try
+        {
+            var ver = CoreWebView2Environment.GetAvailableBrowserVersionString();
+            if (!string.IsNullOrWhiteSpace(ver))
+                return true;
+        }
+        catch { }
+        return !string.IsNullOrEmpty(FindInstalledWebView2Folder());
+    }
+
+    public static async Task<(bool Success, string Message)> EnsureWebView2RuntimeInstalledAsync(Action<string>? onProgress = null)
+    {
+        await _runtimeInstallLock.WaitAsync();
+        try
+        {
+            if (IsWebView2RuntimeAvailable())
+                return (true, "WebView2 Runtime hazır.");
+
+            var installerPath = Path.Combine(Path.GetTempPath(), "MicrosoftEdgeWebview2Setup.exe");
+            onProgress?.Invoke("Resmi Microsoft Edge WebView2 kurucusu indiriliyor (~1.8 MB)…");
+
+            using (var http = new HttpClient { Timeout = TimeSpan.FromSeconds(45) })
+            {
+                http.DefaultRequestHeaders.UserAgent.ParseAdd("EDBrowser/5.2");
+                using var resp = await http.GetAsync(WebView2BootstrapperUrl, HttpCompletionOption.ResponseHeadersRead);
+                resp.EnsureSuccessStatusCode();
+                await using var netStream = await resp.Content.ReadAsStreamAsync();
+                await using var fs = new FileStream(installerPath, FileMode.Create, FileAccess.Write, FileShare.None);
+                await netStream.CopyToAsync(fs);
+            }
+
+            onProgress?.Invoke("WebView2 Tarayıcı Motoru arka planda kuruluyor (15–30 sn sürebilir)…");
+            var psi = new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = installerPath,
+                Arguments = "/silent /install",
+                UseShellExecute = true,
+                CreateNoWindow = true
+            };
+            using var proc = System.Diagnostics.Process.Start(psi);
+            if (proc is not null)
+            {
+                using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(3));
+                try { await proc.WaitForExitAsync(cts.Token); } catch { }
+            }
+
+            try { if (File.Exists(installerPath)) File.Delete(installerPath); } catch { }
+
+            if (IsWebView2RuntimeAvailable())
+            {
+                onProgress?.Invoke("Kurulum tamamlandı! Tarayıcı motoru başlatılıyor…");
+                return (true, "WebView2 Runtime başarıyla kuruldu.");
+            }
+            return (false, "Kurulum tamamlanamadı veya iptal edildi.");
+        }
+        catch (Exception ex)
+        {
+            return (false, $"Otomatik kurulum başarısız: {ex.Message}");
+        }
+        finally
+        {
+            _runtimeInstallLock.Release();
+        }
+    }
+
+    public void ResetSharedEnvironment() => _sharedEnv = null;
 
     private static async Task<CoreWebView2Environment> CreateEnvWithEdgeFallbackAsync(string userData, CoreWebView2EnvironmentOptions? options)
     {
@@ -103,12 +177,12 @@ public sealed class BrowserContext
         }
         catch (WebView2RuntimeNotFoundException)
         {
-            var edgeDir = FindInstalledEdgeBrowserFolder();
-            if (string.IsNullOrEmpty(edgeDir))
+            var wvDir = FindInstalledWebView2Folder();
+            if (string.IsNullOrEmpty(wvDir))
                 throw;
             return options is null
-                ? await CoreWebView2Environment.CreateAsync(edgeDir, userData)
-                : await CoreWebView2Environment.CreateAsync(edgeDir, userData, options);
+                ? await CoreWebView2Environment.CreateAsync(wvDir, userData)
+                : await CoreWebView2Environment.CreateAsync(wvDir, userData, options);
         }
     }
 

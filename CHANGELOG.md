@@ -2,6 +2,15 @@
 
 ---
 
+## v5.2.10 — Arka Planda Otomatik WebView2 Runtime Kurulumu (Portable + Setup)
+- ⚡ **Sıfır Müdahale ile Otomatik WebView2 Motor Kurulumu (`Services/BrowserContext.cs`, `UI/BrowserTab.cs`):**
+  - WebView2 Runtime hiç kurulu olmayan Windows 10/11 bilgisayarlarda `WebView2RuntimeNotFoundException` hatası oluştuğunda kırmızı hata ekranında takılmak yerine ED Browser resmi Microsoft Evergreen kurucusunu (~1.8 MB) arka planda indirip `/silent /install` ile tek seferlik kurar; kurulum bittiği anda sekme ve sayfa otomatik açılır.
+  - Yalnızca gerçek WebView2 motoru barındıran `EdgeWebView\Application` ve `EdgeCore` klasörlerindeki `msedgewebview2.exe` sürüm numarası bazlı taranır (Microsoft'un barındırmaya izin vermediği `Edge\Application` klasörü elendi).
+- 🛠️ **Setup Sihirbazı Otomatik WebView2 Kontrolü (`Installer/SetupForm.cs`):**
+  - `ED.Browser.Setup.5.2.10.exe` kurulum sırasında hedef bilgisayarda WebView2 Runtime eksikse otomatik olarak sessiz kurulum yapar, böylece ilk açılışta anında çalışır.
+
+---
+
 ## v5.2.9 — Evrensel Windows 10/11 WebView2 SDK Uyumluluğu (`WebView2RuntimeNotFoundException` Kesin Çözümü)
 - 🌍 **Evrensel WebView2 SDK (`1.0.2592.51` — Edge 126+ Uyumlu) (`EDBrowser.csproj`):**
   - Önceki sürümlerde derleme paketi `Microsoft.Web.WebView2 1.0.4370.26` olduğu için yalnızca en yeni Edge/WebView2 `158+` kurulu bilgisayarlarda açılıyor, standart Windows 10/11 bilgisayarlarda **`WebView2RuntimeNotFoundException (0x80131500)`** hatası veriyordu.

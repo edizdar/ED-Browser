@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Drawing.Text;
+using System.Net.Http;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using Microsoft.Win32;
@@ -11,7 +12,7 @@ namespace EDBrowser.Setup;
 public sealed class SetupForm : Form
 {
     private const string AppName = "ED Browser";
-    private const string AppVersion = "5.2.9";
+    private const string AppVersion = "5.2.10";
     private const string UninstallKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\EDBrowser";
 
     [DllImport("dwmapi.dll")]
@@ -304,6 +305,12 @@ public sealed class SetupForm : Form
                 }
             });
 
+            if (!IsWebView2Installed())
+            {
+                SetStep(58, "WebView2 Tarayıcı Motoru indiriliyor ve kuruluyor (tek seferlik)…");
+                await InstallWebView2SilentAsync();
+            }
+
             SetStep(70, "Kısayollar oluşturuluyor…");
             if (_chkDesktop.Checked)
             {
@@ -477,6 +484,64 @@ public sealed class SetupForm : Form
         p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
         p.CloseFigure();
         return p;
+    }
+
+    private static bool IsWebView2Installed()
+    {
+        try
+        {
+            const string clientGuid = "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}";
+            var keys = new[]
+            {
+                (Registry.LocalMachine, $@"SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{clientGuid}"),
+                (Registry.LocalMachine, $@"SOFTWARE\Microsoft\EdgeUpdate\Clients\{clientGuid}"),
+                (Registry.CurrentUser, $@"Software\Microsoft\EdgeUpdate\Clients\{clientGuid}")
+            };
+            foreach (var (root, path) in keys)
+            {
+                using var k = root.OpenSubKey(path);
+                if (k?.GetValue("pv") is string pv && !string.IsNullOrWhiteSpace(pv) && pv != "0.0.0.0")
+                    return true;
+            }
+            var wvDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Microsoft", "EdgeWebView", "Application");
+            if (Directory.Exists(wvDir) && Directory.GetDirectories(wvDir).Any(d => File.Exists(Path.Combine(d, "msedgewebview2.exe"))))
+                return true;
+        }
+        catch { }
+        return false;
+    }
+
+    private static async Task InstallWebView2SilentAsync()
+    {
+        try
+        {
+            var installerPath = Path.Combine(Path.GetTempPath(), "MicrosoftEdgeWebview2Setup.exe");
+            using (var http = new HttpClient { Timeout = TimeSpan.FromSeconds(45) })
+            {
+                http.DefaultRequestHeaders.UserAgent.ParseAdd("EDBrowserSetup/5.2");
+                using var resp = await http.GetAsync("https://go.microsoft.com/fwlink/p/?LinkId=2124703", HttpCompletionOption.ResponseHeadersRead);
+                resp.EnsureSuccessStatusCode();
+                await using var netStream = await resp.Content.ReadAsStreamAsync();
+                await using var fs = new FileStream(installerPath, FileMode.Create, FileAccess.Write, FileShare.None);
+                await netStream.CopyToAsync(fs);
+            }
+
+            var psi = new ProcessStartInfo
+            {
+                FileName = installerPath,
+                Arguments = "/silent /install",
+                UseShellExecute = true,
+                CreateNoWindow = true
+            };
+            using var proc = Process.Start(psi);
+            if (proc is not null)
+            {
+                using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(3));
+                try { await proc.WaitForExitAsync(cts.Token); } catch { }
+            }
+            try { if (File.Exists(installerPath)) File.Delete(installerPath); } catch { }
+        }
+        catch { }
     }
 
     private static Icon LoadIcon()
