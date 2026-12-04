@@ -2,6 +2,13 @@
 
 ---
 
+## v5.2.11 — Akıllı WebView2 Kurulum Takibi & Canlı Süre Sayacı
+- ⏱️ **2 Saniyede Bir Akıllı Motor Hazırlık Kontrolü (`Services/BrowserContext.cs`, `Installer/SetupForm.cs`):**
+  - WebView2 eksik olan bilgisayarlarda artık sessiz (`/silent`) mod yerine Microsoft'un yerel indirme ilerleme penceresi (`/install`) açılır; kullanıcı gerçek indirme yüzdesini görür ve yanlışlıkla zaman aşımına düşülmez.
+  - Kurulum sırasında canlı geçen süre sayacı (`mm:ss`) gösterilir, 2 saniyede bir WebView2 motorunun hazır olup olmadığı kontrol edilir (maksimum 8 dk) ve motor hazır olduğu saniye tarayıcı yeniden başlatmaya gerek kalmadan sayfayı otomatik açar.
+
+---
+
 ## v5.2.10 — Arka Planda Otomatik WebView2 Runtime Kurulumu (Portable + Setup)
 - ⚡ **Sıfır Müdahale ile Otomatik WebView2 Motor Kurulumu (`Services/BrowserContext.cs`, `UI/BrowserTab.cs`):**
   - WebView2 Runtime hiç kurulu olmayan Windows 10/11 bilgisayarlarda `WebView2RuntimeNotFoundException` hatası oluştuğunda kırmızı hata ekranında takılmak yerine ED Browser resmi Microsoft Evergreen kurucusunu (~1.8 MB) arka planda indirip `/silent /install` ile tek seferlik kurar; kurulum bittiği anda sekme ve sayfa otomatik açılır.

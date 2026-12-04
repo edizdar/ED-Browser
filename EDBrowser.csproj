@@ -6,16 +6,16 @@
     <UseWindowsForms>true</UseWindowsForms>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <AssemblyName>ED.Browser.5.2.10.Portable</AssemblyName>
+    <AssemblyName>ED.Browser.5.2.11.Portable</AssemblyName>
     <RootNamespace>EDBrowser</RootNamespace>
     <Product>ED Browser</Product>
     <AssemblyTitle>ED Browser</AssemblyTitle>
     <Company>Erol Dizdar</Company>
     <Authors>Erol Dizdar</Authors>
     <Description>ED Browser v5 - Ultra hafif WebView2 tabanlı masaüstü web tarayıcısı</Description>
-    <Version>5.2.10</Version>
-    <FileVersion>5.2.10.0</FileVersion>
-    <AssemblyVersion>5.2.10.0</AssemblyVersion>
+    <Version>5.2.11</Version>
+    <FileVersion>5.2.11.0</FileVersion>
+    <AssemblyVersion>5.2.11.0</AssemblyVersion>
     <ApplicationIcon>Assets\edbrowser.ico</ApplicationIcon>
     <PublishSingleFile>true</PublishSingleFile>
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>

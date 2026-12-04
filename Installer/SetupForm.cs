@@ -12,7 +12,7 @@ namespace EDBrowser.Setup;
 public sealed class SetupForm : Form
 {
     private const string AppName = "ED Browser";
-    private const string AppVersion = "5.2.10";
+    private const string AppVersion = "5.2.11";
     private const string UninstallKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\EDBrowser";
 
     [DllImport("dwmapi.dll")]
@@ -529,15 +529,21 @@ public sealed class SetupForm : Form
             var psi = new ProcessStartInfo
             {
                 FileName = installerPath,
-                Arguments = "/silent /install",
-                UseShellExecute = true,
-                CreateNoWindow = true
+                Arguments = "/install",
+                UseShellExecute = true
             };
             using var proc = Process.Start(psi);
-            if (proc is not null)
+            var sw = Stopwatch.StartNew();
+            DateTime? exitedAt = null;
+            while (sw.Elapsed < TimeSpan.FromMinutes(8))
             {
-                using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(3));
-                try { await proc.WaitForExitAsync(cts.Token); } catch { }
+                if (IsWebView2Installed()) break;
+                if (proc is not null && proc.HasExited)
+                {
+                    exitedAt ??= DateTime.UtcNow;
+                    if (DateTime.UtcNow - exitedAt.Value > TimeSpan.FromSeconds(25)) break;
+                }
+                await Task.Delay(2000);
             }
             try { if (File.Exists(installerPath)) File.Delete(installerPath); } catch { }
         }

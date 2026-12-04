@@ -131,19 +131,36 @@ public sealed class BrowserContext
                 await netStream.CopyToAsync(fs);
             }
 
-            onProgress?.Invoke("WebView2 Tarayıcı Motoru arka planda kuruluyor (15–30 sn sürebilir)…");
+            onProgress?.Invoke("WebView2 Tarayıcı Motoru kuruluyor (internet hızına göre 1–3 dk sürebilir)…");
             var psi = new System.Diagnostics.ProcessStartInfo
             {
                 FileName = installerPath,
-                Arguments = "/silent /install",
-                UseShellExecute = true,
-                CreateNoWindow = true
+                Arguments = "/install",
+                UseShellExecute = true
             };
             using var proc = System.Diagnostics.Process.Start(psi);
-            if (proc is not null)
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            var maxWait = TimeSpan.FromMinutes(8);
+            DateTime? exitedAt = null;
+
+            while (sw.Elapsed < maxWait)
             {
-                using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(3));
-                try { await proc.WaitForExitAsync(cts.Token); } catch { }
+                if (IsWebView2RuntimeAvailable())
+                {
+                    onProgress?.Invoke("Kurulum tamamlandı! Tarayıcı motoru başlatılıyor…");
+                    try { if (File.Exists(installerPath)) File.Delete(installerPath); } catch { }
+                    return (true, "WebView2 Runtime başarıyla kuruldu.");
+                }
+
+                if (proc is not null && proc.HasExited)
+                {
+                    exitedAt ??= DateTime.UtcNow;
+                    if (DateTime.UtcNow - exitedAt.Value > TimeSpan.FromSeconds(25))
+                        break;
+                }
+
+                onProgress?.Invoke($"WebView2 Tarayıcı Motoru indiriliyor ve kuruluyor ({sw.Elapsed:mm\\:ss})…");
+                await Task.Delay(2000);
             }
 
             try { if (File.Exists(installerPath)) File.Delete(installerPath); } catch { }
@@ -153,7 +170,7 @@ public sealed class BrowserContext
                 onProgress?.Invoke("Kurulum tamamlandı! Tarayıcı motoru başlatılıyor…");
                 return (true, "WebView2 Runtime başarıyla kuruldu.");
             }
-            return (false, "Kurulum tamamlanamadı veya iptal edildi.");
+            return (false, "Kurulum zaman aşımına uğradı veya iptal edildi.");
         }
         catch (Exception ex)
         {
