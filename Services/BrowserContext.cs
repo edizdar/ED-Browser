@@ -1,3 +1,5 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using EDBrowser.Models;
 using Microsoft.Web.WebView2.Core;
 
@@ -213,6 +215,55 @@ public sealed class BrowserContext
         VpnRouter.ApplySettings(Settings);
     }
 
+    /// <summary>
+    /// Writes Chromium's real DNS-over-HTTPS preferences (dns_over_https.mode,
+    /// dns_over_https.templates, async_dns.enabled) directly into WebView2's
+    /// EBWebView\Local State JSON file BEFORE CoreWebView2Environment is created.
+    /// WebView2 ignores CLI --dns-over-https-* flags and reads these keys from Local State.
+    /// </summary>
+    public static void ApplyDoHToLocalState(string userDataFolder, BrowserSettings settings)
+    {
+        try
+        {
+            var ebDir = Path.Combine(userDataFolder, "EBWebView");
+            Directory.CreateDirectory(ebDir);
+            var localStatePath = Path.Combine(ebDir, "Local State");
+
+            JsonObject root;
+            if (File.Exists(localStatePath))
+            {
+                var raw = File.ReadAllText(localStatePath);
+                root = JsonNode.Parse(raw) as JsonObject ?? new JsonObject();
+            }
+            else
+            {
+                root = new JsonObject();
+            }
+
+            var template = ProxyService.GetDohTemplate(settings);
+            var dohObj = root["dns_over_https"] as JsonObject ?? new JsonObject();
+            if (!string.IsNullOrEmpty(template))
+            {
+                dohObj["mode"] = "secure";
+                dohObj["templates"] = template;
+                var asyncDns = root["async_dns"] as JsonObject ?? new JsonObject();
+                asyncDns["enabled"] = true;
+                root["async_dns"] = asyncDns;
+            }
+            else
+            {
+                dohObj["mode"] = "off";
+                dohObj["templates"] = "";
+            }
+            root["dns_over_https"] = dohObj;
+
+            var tmpPath = localStatePath + ".tmp";
+            File.WriteAllText(tmpPath, root.ToJsonString(new JsonSerializerOptions { WriteIndented = false }));
+            File.Move(tmpPath, localStatePath, overwrite: true);
+        }
+        catch { }
+    }
+
     public async Task<CoreWebView2Environment> CreateFallbackSessionEnvironmentAsync(bool minimalOptions = false)
     {
         await _envLock.WaitAsync();
@@ -221,6 +272,7 @@ public sealed class BrowserContext
             var suffix = minimalOptions ? $"WebView2_min{Environment.ProcessId}" : $"WebView2_s{Environment.ProcessId}";
             var fallbackDir = Path.Combine(Storage.DataDirectory, suffix);
             Directory.CreateDirectory(fallbackDir);
+            ApplyDoHToLocalState(fallbackDir, Settings);
 
             CoreWebView2Environment env;
             if (minimalOptions)
@@ -267,6 +319,7 @@ public sealed class BrowserContext
             };
 
             var userData = userDataOverride ?? Storage.WebViewUserDataDirectory;
+            ApplyDoHToLocalState(userData, Settings);
             var env = await CreateEnvWithEdgeFallbackAsync(userData, options);
             if (userDataOverride is null)
                 _sharedEnv = env;

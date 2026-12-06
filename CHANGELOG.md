@@ -2,6 +2,15 @@
 
 ---
 
+## v5.3.3 — Gerçek WebView2 `EBWebView\Local State` Özel DNS (`1.1.1.1` DoH) & Temiz Yeniden Başlatma
+- 🔒 **Gerçek WebView2 DoH Yapılandırması (`Services/BrowserContext.cs`, `Services/ProxyService.cs`):**
+  - WebView2 komut satırı bayraklarını (`--dns-over-https-mode` / `--dns-over-https-templates`) yok saydığı için İSS DNS'ine (ve engelleme yönlendirmelerine) düşme sorunu kökten çözüldü: ED Browser artık `CoreWebView2Environment` oluşturulmadan hemen önce `EBWebView\Local State` JSON dosyasına gerçek Chromium tercihlerini (`dns_over_https.mode = "secure"`, `dns_over_https.templates`, `async_dns.enabled = true`) mevcut profil anahtarlarını koruyarak atomik biçimde yazar.
+  - Cloudflare (`https://1.1.1.1/dns-query{?dns} https://1.0.0.1/dns-query{?dns}`) ve Google (`https://8.8.8.8/dns-query{?dns} https://8.8.4.4/dns-query{?dns}`) için doğrudan IP tabanlı RFC 8484 DoH şablonları kullanılır (İSS DNS önyüklemesi gerektirmez).
+- 🔄 **Temiz Ağ Yeniden Başlatması (`Program.cs`, `UI/MainForm.cs`):**
+  - DNS veya Proxy değiştirilip **"Uygula & Yeniden Başlat"** tıklandığında yeni süreç `--wait-pid <PID>` ile eski WebView2 sürecinin tamamen kapanmasını bekler, böylece `Local State` kilidi çakışmadan yeni ayarlar anında etkinleşir.
+
+---
+
 ## v5.3.2 — `ERR_ECH_FALLBACK_CERTIFICATE_INVALID` Kesin Çözümü (Cloudflare ECH Uyumluluğu)
 - 🔐 **Encrypted Client Hello (`EncryptedClientHello`) Kapatıldı (`Services/BrowserContext.cs`):**
   - Özel DNS (`1.1.1.1`) açıkken Cloudflare arkasındaki sitelerde İSS/DPI müdahalesi nedeniyle oluşan **`ERR_ECH_FALLBACK_CERTIFICATE_INVALID`** hatası `--disable-features=...,EncryptedClientHello` ile giderildi; siteler standart TLS 1.3 üzerinden sorunsuz açılır.

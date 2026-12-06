@@ -19,6 +19,20 @@ internal static class Program
         Application.SetCompatibleTextRenderingDefault(false);
         Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
 
+        for (int i = 0; i < args.Length; i++)
+        {
+            if (args[i].Equals("--wait-pid", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length && int.TryParse(args[i + 1], out int waitPid))
+            {
+                try
+                {
+                    using var oldProc = System.Diagnostics.Process.GetProcessById(waitPid);
+                    oldProc.WaitForExit(3500);
+                }
+                catch { }
+                break;
+            }
+        }
+
         string? diagLog = null;
         for (int i = 0; i < args.Length; i++)
         {
@@ -74,6 +88,11 @@ internal static class Program
         string? initialUrl = null;
         for (int i = 0; i < args.Length; i++)
         {
+            if (args[i].Equals("--wait-pid", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+            {
+                i++;
+                continue;
+            }
             if (args[i].Equals("--profile", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
             {
                 profileId = args[i + 1];

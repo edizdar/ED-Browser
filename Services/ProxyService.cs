@@ -150,6 +150,15 @@ public static partial class ProxyService
         }
     }
 
+    public static string? GetDohTemplate(BrowserSettings settings) => settings.DohProvider switch
+    {
+        DohProvider.Cloudflare => "https://1.1.1.1/dns-query{?dns} https://1.0.0.1/dns-query{?dns}",
+        DohProvider.Quad9 => "https://dns.quad9.net/dns-query{?dns}",
+        DohProvider.AdGuard => "https://dns.adguard-dns.com/dns-query{?dns}",
+        DohProvider.Google => "https://8.8.8.8/dns-query{?dns} https://8.8.4.4/dns-query{?dns}",
+        _ => settings.UseCloudflareDoH ? "https://1.1.1.1/dns-query{?dns} https://1.0.0.1/dns-query{?dns}" : null
+    };
+
     public static string BuildChromiumProxyArgs(BrowserSettings settings, int localRouterPort = 0)
     {
         var args = new List<string>();
@@ -194,21 +203,10 @@ public static partial class ProxyService
             args.Add("--no-proxy-server");
         }
 
-        string? dohTemplate = settings.DohProvider switch
-        {
-            DohProvider.Cloudflare => "https://one.one.one.one/dns-query",
-            DohProvider.Quad9 => "https://dns.quad9.net/dns-query",
-            DohProvider.AdGuard => "https://dns.adguard-dns.com/dns-query",
-            DohProvider.Google => "https://dns.google/dns-query",
-            _ => settings.UseCloudflareDoH ? "https://one.one.one.one/dns-query" : null
-        };
-
-        if (!string.IsNullOrEmpty(dohTemplate))
-        {
+        // Enable Chromium's DoH engine (actual mode & templates are written to EBWebView\Local State
+        // because WebView2 ignores CLI --dns-over-https-* flags).
+        if (!string.IsNullOrEmpty(GetDohTemplate(settings)))
             args.Add("--enable-features=DnsOverHttps");
-            args.Add("--dns-over-https-mode=secure");
-            args.Add($"--dns-over-https-templates=\"{dohTemplate}\"");
-        }
 
         return string.Join(' ', args);
     }

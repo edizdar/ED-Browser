@@ -1689,6 +1689,7 @@ public sealed class MainForm : Form
             {
                 System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(exe)
                 {
+                    Arguments = $"--wait-pid {Environment.ProcessId}",
                     WorkingDirectory = AppContext.BaseDirectory,
                     UseShellExecute = true
                 });
@@ -3901,13 +3902,34 @@ public sealed class MainForm : Form
                 "HTTPS-Only upgrades public HTTP URLs and skips localhost");
 
             var defaultDnsArgs = ProxyService.BuildChromiumProxyArgs(new BrowserSettings(), localRouterPort: 18745);
-            Assert(!defaultDnsArgs.Contains("--proxy-server") && defaultDnsArgs.Contains("one.one.one.one/dns-query") && defaultDnsArgs.Contains("--dns-over-https-mode=secure"),
-                "Default settings use direct native networking + Private DNS (one.one.one.one) with zero forced proxy");
+            var defaultDohTpl = ProxyService.GetDohTemplate(new BrowserSettings()) ?? "";
+            Assert(!defaultDnsArgs.Contains("--proxy-server") && defaultDnsArgs.Contains("--enable-features=DnsOverHttps") && defaultDohTpl.Contains("1.1.1.1/dns-query{?dns}"),
+                "Default settings use direct native networking + Private DNS (1.1.1.1) with zero forced proxy");
+
+            var tmpDohDir = Path.Combine(Path.GetTempPath(), $"ed_doh_test_{Guid.NewGuid():N}");
+            try
+            {
+                var ebDir = Path.Combine(tmpDohDir, "EBWebView");
+                Directory.CreateDirectory(ebDir);
+                File.WriteAllText(Path.Combine(ebDir, "Local State"), "{\"existing_key\":\"keep\"}");
+                BrowserContext.ApplyDoHToLocalState(tmpDohDir, new BrowserSettings());
+                var lsNode = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(Path.Combine(ebDir, "Local State")))?.AsObject();
+                bool lsOk = lsNode?["existing_key"]?.GetValue<string>() == "keep"
+                    && lsNode?["dns_over_https"]?["mode"]?.GetValue<string>() == "secure"
+                    && (lsNode?["dns_over_https"]?["templates"]?.GetValue<string>()?.Contains("https://1.1.1.1/dns-query{?dns}") ?? false)
+                    && (lsNode?["async_dns"]?["enabled"]?.GetValue<bool>() ?? false);
+                Assert(lsOk, "BrowserContext.ApplyDoHToLocalState writes real secure DoH (1.1.1.1) & preserves existing Local State keys");
+            }
+            finally
+            {
+                try { Directory.Delete(tmpDohDir, true); } catch { }
+            }
 
             var warpSettings = new BrowserSettings { VpnEnabled = true, ProxyMode = ProxyMode.CloudflareWarp, DohProvider = DohProvider.Quad9, WebRtcLeakProtection = true };
             var warpArgs = ProxyService.BuildChromiumProxyArgs(warpSettings);
             var browserArgs = BrowserContext.BuildBrowserArguments(warpSettings);
-            Assert(warpArgs.Contains("127.0.0.1:40000") && warpArgs.Contains("dns.quad9.net") && browserArgs.Contains("disable_non_proxied_udp") && browserArgs.Contains("--disable-quic"),
+            var quad9Tpl = ProxyService.GetDohTemplate(warpSettings) ?? "";
+            Assert(warpArgs.Contains("127.0.0.1:40000") && quad9Tpl.Contains("dns.quad9.net") && browserArgs.Contains("disable_non_proxied_udp") && browserArgs.Contains("--disable-quic"),
                 "ProxyService & BrowserContext emit WARP, Quad9 DoH, --disable-quic & WebRTC leak flags");
 
             using (var vpnPop = new VpnPrivacyPopup(null, dummyCtx, ThemeService.Dark, new Point(-31800, -31800), () => { }, () => { }, _ => { }, enableOutsideDismiss: false))
