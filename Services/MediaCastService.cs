@@ -1132,6 +1132,7 @@ public sealed class LocalLanCastServer : IDisposable
                 <input id="urlBox" type="text" value="{{safeCurUrl}}" placeholder="Doğrudan .m3u8 / .m3u / .mp4 / .webm video adresi yapıştır..." />
                 <button id="playBtn" class="btn pri">▶ Oynat</button>
                 <button id="copyBtn" class="btn" title="Akış adresini kopyala (VLC / PotPlayer)">📋 Kopyala</button>
+                <select id="qual" class="ctl" style="display:none" title="Video Kalitesi"><option value="-1">Kalite: Otomatik</option></select>
                 <select id="spd" class="ctl" title="Oynatma Hızı">
                   <option value="0.5">0.5x</option>
                   <option value="0.75">0.75x</option>
@@ -1152,6 +1153,7 @@ public sealed class LocalLanCastServer : IDisposable
                 const msg = document.getElementById('msg');
                 const sel = document.getElementById('streamSel');
                 const box = document.getElementById('urlBox');
+                const qual = document.getElementById('qual');
                 const hasVideo = {{(hasVideo ? "true" : "false")}};
                 const isHls = {{(isHls ? "true" : "false")}};
                 function showMsg(t, ms){ msg.textContent = t; msg.style.display = 'block'; if (ms) setTimeout(() => { msg.style.display = 'none'; }, ms); }
@@ -1194,7 +1196,21 @@ public sealed class LocalLanCastServer : IDisposable
                         const h = new Hls({ enableWorker: true, lowLatencyMode: false });
                         h.loadSource('/stream');
                         h.attachMedia(v);
-                        h.on(Hls.Events.MANIFEST_PARSED, () => v.play().catch(()=>{}));
+                        h.on(Hls.Events.MANIFEST_PARSED, () => {
+                          if (h.levels && h.levels.length > 1 && qual) {
+                            qual.innerHTML = '<option value="-1">Kalite: Otomatik</option>';
+                            h.levels.forEach((lv, idx) => {
+                              const o = document.createElement('option');
+                              o.value = String(idx);
+                              const label = lv.height ? (lv.height + 'p') : (Math.round((lv.bitrate || 0) / 1000) + ' kbps');
+                              o.textContent = 'Kalite: ' + label;
+                              qual.appendChild(o);
+                            });
+                            qual.style.display = 'inline-block';
+                            qual.onchange = () => { h.currentLevel = parseInt(qual.value, 10); };
+                          }
+                          v.play().catch(()=>{});
+                        });
                         h.on(Hls.Events.ERROR, (_, d) => { if (d.fatal) showMsg('HLS akış hatası: ' + d.details, 0); });
                       } else { v.src = '/stream'; }
                     };
@@ -1321,13 +1337,73 @@ public sealed class LocalLanCastServer : IDisposable
     }
 }
 
+public sealed record StreamProbeInfo(
+    string Url,
+    string Kind,
+    double? DurationSeconds,
+    string QualityLabel,
+    bool IsLive,
+    bool IsLikelyAd,
+    long? ContentLengthBytes)
+{
+    public bool IsShortAdClip =>
+        IsLikelyAd ||
+        (!IsLive && DurationSeconds is > 0 and < 120.0) ||
+        (!IsLive && DurationSeconds is null && ContentLengthBytes is > 0 and < 2_000_000 &&
+         !Kind.Contains("M3U", StringComparison.OrdinalIgnoreCase));
+
+    public string FormatDuration()
+    {
+        if (IsLive) return "CANLI";
+        if (DurationSeconds is not > 0) return string.Empty;
+        var ts = TimeSpan.FromSeconds(DurationSeconds.Value);
+        return ts.TotalHours >= 1 ? ts.ToString(@"h\:mm\:ss") : ts.ToString(@"m\:ss");
+    }
+}
+
 /// <summary>
-/// Stream classifier inspired by DizdarTvBrowser's StreamSniffer — detects playable
-/// HLS (.m3u8), IPTV (.m3u), DASH (.mpd), MP4, WebM, MKV streams while filtering out
-/// static assets and ad trackers.
+/// Stream classifier &amp; duration/quality prober inspired by DizdarTvBrowser's StreamSniffer —
+/// detects playable HLS (.m3u8), IPTV (.m3u), DASH (.mpd), MP4, WebM, MKV streams, parses
+/// M3U8 #EXTINF / RESOLUTION and MP4 mvhd duration atoms to filter out short (&lt;2 min) ad clips.
 /// </summary>
 public static class StreamSnifferHelper
 {
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, StreamProbeInfo> _probeCache =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    private static readonly string[] AdVideoUrlMarkers =
+    {
+        "vast", "vpaid", "preroll", "pre-roll", "midroll", "mid-roll", "ad_video", "advideo",
+        "/ads/", "/ad/", "doubleclick", "googlesyndication", "exoclick", "tsyndicate",
+        "trafficjunky", "juicyads", "adsterra", "hilltopads", "realsrv", "magsrv", "bidgear",
+        "popads", "popcash", "monetag", "clickadu", "admaven", "bumper", "sponsor",
+        "banner", "promo_", "/promo/", "bet365", "1xbet", "bahis", "casino"
+    };
+
+    public static bool IsLikelyAdVideoUrl(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return false;
+        var low = url.ToLowerInvariant();
+        foreach (var m in AdVideoUrlMarkers)
+        {
+            if (low.Contains(m, StringComparison.Ordinal))
+                return true;
+        }
+        return false;
+    }
+
+    public static string ExtractQualityLabelFromUrl(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return string.Empty;
+        var m = System.Text.RegularExpressions.Regex.Match(url, @"(?<![0-9])(2160|1440|1080|720|480|360|240)p(?![a-z0-9])", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        if (m.Success) return m.Groups[1].Value + "p";
+        if (System.Text.RegularExpressions.Regex.IsMatch(url, @"(?<![a-z0-9])(4k|uhd)(?![a-z0-9])", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+            return "4K";
+        if (System.Text.RegularExpressions.Regex.IsMatch(url, @"(?<![a-z0-9])fhd(?![a-z0-9])", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+            return "1080p";
+        return string.Empty;
+    }
+
     public static string? ClassifyStreamUrl(string? url)
     {
         if (string.IsNullOrWhiteSpace(url) || !url.StartsWith("http", StringComparison.OrdinalIgnoreCase))
@@ -1352,5 +1428,205 @@ public static class StreamSnifferHelper
         if (cleanPath.EndsWith(".mkv") || cleanPath.EndsWith(".webm"))
             return "Video";
         return null;
+    }
+
+    public static (double? DurationSeconds, List<string> Qualities, bool IsLive, string? FirstSubPlaylist) ParseM3u8Info(string content, Uri? baseUri = null)
+    {
+        double totalSec = 0;
+        int extInfCount = 0;
+        bool hasEndList = false;
+        bool isMaster = false;
+        var heights = new HashSet<int>();
+        string? firstSub = null;
+        bool nextIsSub = false;
+
+        using var sr = new StringReader(content ?? string.Empty);
+        string? raw;
+        while ((raw = sr.ReadLine()) is not null)
+        {
+            var line = raw.Trim();
+            if (line.Length == 0) continue;
+            if (line.StartsWith("#EXT-X-ENDLIST", StringComparison.OrdinalIgnoreCase))
+            {
+                hasEndList = true;
+            }
+            else if (line.StartsWith("#EXT-X-STREAM-INF:", StringComparison.OrdinalIgnoreCase))
+            {
+                isMaster = true;
+                nextIsSub = true;
+                var rm = System.Text.RegularExpressions.Regex.Match(line, @"RESOLUTION=\d+x(\d+)", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                if (rm.Success && int.TryParse(rm.Groups[1].Value, out int h) && h >= 144)
+                    heights.Add(h);
+            }
+            else if (line.StartsWith("#EXTINF:", StringComparison.OrdinalIgnoreCase))
+            {
+                var numPart = line[8..].Split(',')[0].Trim();
+                if (double.TryParse(numPart, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double sec) && sec > 0)
+                {
+                    totalSec += sec;
+                    extInfCount++;
+                }
+            }
+            else if (!line.StartsWith("#", StringComparison.Ordinal) && nextIsSub)
+            {
+                nextIsSub = false;
+                if (firstSub is null)
+                    firstSub = (baseUri is not null && Uri.TryCreate(baseUri, line, out var u)) ? u.AbsoluteUri : line;
+            }
+        }
+
+        var quals = heights.OrderByDescending(h => h).Select(h => $"{h}p").ToList();
+        double? dur = extInfCount > 0 ? totalSec : null;
+        bool isLive = !isMaster && extInfCount > 0 && !hasEndList && totalSec < 120.0;
+        return (dur, quals, isLive, firstSub);
+    }
+
+    /// <summary>
+    /// Parses exact MP4 duration in seconds from the standard ISO BMFF `mvhd` atom (v0 or v1).
+    /// </summary>
+    public static double? TryParseMp4DurationSeconds(byte[] data)
+    {
+        if (data is null || data.Length < 36) return null;
+        for (int i = 4; i <= data.Length - 28; i++)
+        {
+            if (data[i] == (byte)'m' && data[i + 1] == (byte)'v' && data[i + 2] == (byte)'h' && data[i + 3] == (byte)'d')
+            {
+                int pos = i + 4;
+                if (pos + 24 > data.Length) return null;
+                byte version = data[pos];
+                if (version == 0)
+                {
+                    if (pos + 20 > data.Length) return null;
+                    uint timescale = ReadUInt32BE(data, pos + 12);
+                    uint duration = ReadUInt32BE(data, pos + 16);
+                    if (timescale > 0 && duration > 0 && duration != uint.MaxValue)
+                        return (double)duration / timescale;
+                }
+                else if (version == 1)
+                {
+                    if (pos + 32 > data.Length) return null;
+                    uint timescale = ReadUInt32BE(data, pos + 20);
+                    ulong duration = ReadUInt64BE(data, pos + 24);
+                    if (timescale > 0 && duration > 0 && duration != ulong.MaxValue)
+                        return (double)duration / timescale;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static uint ReadUInt32BE(byte[] b, int o) =>
+        ((uint)b[o] << 24) | ((uint)b[o + 1] << 16) | ((uint)b[o + 2] << 8) | b[o + 3];
+
+    private static ulong ReadUInt64BE(byte[] b, int o) =>
+        ((ulong)ReadUInt32BE(b, o) << 32) | ReadUInt32BE(b, o + 4);
+
+    public static async Task<StreamProbeInfo> ProbeStreamInfoAsync(string url, string? referer = null, CancellationToken ct = default)
+    {
+        if (_probeCache.TryGetValue(url, out var cached))
+            return cached;
+
+        var kind = ClassifyStreamUrl(url) ?? "Video";
+        bool likelyAd = IsLikelyAdVideoUrl(url);
+        var urlQual = ExtractQualityLabelFromUrl(url);
+
+        if (likelyAd)
+        {
+            var adInfo = new StreamProbeInfo(url, kind, null, urlQual, false, true, null);
+            _probeCache[url] = adInfo;
+            return adInfo;
+        }
+
+        double? durationSec = null;
+        string qualLabel = urlQual;
+        bool isLive = false;
+        long? contentLen = null;
+
+        try
+        {
+            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(4) };
+            using var req = new HttpRequestMessage(HttpMethod.Get, url);
+            req.Headers.UserAgent.ParseAdd("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36");
+            if (!string.IsNullOrWhiteSpace(referer) && Uri.TryCreate(referer, UriKind.Absolute, out var refUri))
+                req.Headers.Referrer = refUri;
+
+            bool isHls = kind.Contains("M3U", StringComparison.OrdinalIgnoreCase);
+            if (!isHls)
+                req.Headers.TryAddWithoutValidation("Range", "bytes=0-65535");
+
+            using var resp = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            if (resp.IsSuccessStatusCode)
+            {
+                if (resp.Content.Headers.ContentRange?.Length is long totalLen)
+                    contentLen = totalLen;
+                else if (resp.Content.Headers.ContentLength is long cl)
+                    contentLen = cl;
+
+                var ctHeader = resp.Content.Headers.ContentType?.ToString() ?? string.Empty;
+                if (isHls || ctHeader.Contains("mpegurl", StringComparison.OrdinalIgnoreCase))
+                {
+                    var text = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                    var baseUri = resp.RequestMessage?.RequestUri ?? new Uri(url);
+                    var parsed = ParseM3u8Info(text, baseUri);
+                    durationSec = parsed.DurationSeconds;
+                    isLive = parsed.IsLive;
+                    if (parsed.Qualities.Count > 0)
+                        qualLabel = string.Join("/", parsed.Qualities.Take(3));
+
+                    if (durationSec is null && !string.IsNullOrWhiteSpace(parsed.FirstSubPlaylist))
+                    {
+                        using var subReq = new HttpRequestMessage(HttpMethod.Get, parsed.FirstSubPlaylist);
+                        subReq.Headers.UserAgent.ParseAdd("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36");
+                        if (!string.IsNullOrWhiteSpace(referer) && Uri.TryCreate(referer, UriKind.Absolute, out var refUri2))
+                            subReq.Headers.Referrer = refUri2;
+                        using var subResp = await http.SendAsync(subReq, ct).ConfigureAwait(false);
+                        if (subResp.IsSuccessStatusCode)
+                        {
+                            var subText = await subResp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                            var subParsed = ParseM3u8Info(subText, subResp.RequestMessage?.RequestUri);
+                            durationSec = subParsed.DurationSeconds;
+                            isLive = subParsed.IsLive;
+                        }
+                    }
+                }
+                else
+                {
+                    await using var s = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+                    var buf = new byte[65536];
+                    int totalRead = 0;
+                    while (totalRead < buf.Length)
+                    {
+                        int n = await s.ReadAsync(buf.AsMemory(totalRead, buf.Length - totalRead), ct).ConfigureAwait(false);
+                        if (n <= 0) break;
+                        totalRead += n;
+                    }
+                    if (totalRead >= 36)
+                    {
+                        var slice = totalRead == buf.Length ? buf : buf[..totalRead];
+                        durationSec = TryParseMp4DurationSeconds(slice);
+                    }
+                    if (durationSec is null && contentLen is > 131072)
+                    {
+                        long tailStart = contentLen.Value - 65536;
+                        using var tailReq = new HttpRequestMessage(HttpMethod.Get, url);
+                        tailReq.Headers.UserAgent.ParseAdd("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36");
+                        if (!string.IsNullOrWhiteSpace(referer) && Uri.TryCreate(referer, UriKind.Absolute, out var refUri3))
+                            tailReq.Headers.Referrer = refUri3;
+                        tailReq.Headers.TryAddWithoutValidation("Range", $"bytes={tailStart}-{contentLen.Value - 1}");
+                        using var tailResp = await http.SendAsync(tailReq, ct).ConfigureAwait(false);
+                        if (tailResp.IsSuccessStatusCode)
+                        {
+                            var tailBytes = await tailResp.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
+                            durationSec = TryParseMp4DurationSeconds(tailBytes);
+                        }
+                    }
+                }
+            }
+        }
+        catch { }
+
+        var result = new StreamProbeInfo(url, kind, durationSec, qualLabel, isLive, likelyAd, contentLen);
+        _probeCache[url] = result;
+        return result;
     }
 }

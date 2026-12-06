@@ -2,6 +2,15 @@
 
 ---
 
+## v5.4.2 — Video Kalite Seçici (`1080p/720p/480p`) & Akıllı Reklam Videosu Filtresi (`< 2 dk`)
+- 🎞️ **Canlı Video Kalite Seçici (`Services/MediaCastService.cs`):**
+  - Çoklu kalite barındıran adaptif HLS (`master.m3u8`) akışlarında oynatıcı üst çubuğunda otomatik olarak **`Kalite: Otomatik / 1080p / 720p / 480p`** seçicisi (`hls.levels`) belirir; ayrı MP4/M3U8 kalite dosyaları ise sağ yan panelde kalite etiketiyle (`1080p`, `720p`, `4K`) otomatik listelenir.
+- 🛡️ **Akıllı Reklam Videosu & Süre Filtresi (`< 2 dk`) (`Services/MediaCastService.cs`, `UI/MainForm.cs`):**
+  - Yakalanan `.m3u8` (`#EXTINF` toplamı) ve `.mp4` (ISO BMFF `mvhd` atomu) akışlarının **gerçek süresi** milisaniyeler içinde okunur; **2 dakikadan kısa reklam videoları**, `< 2 MB` kısa klipler ve VAST/pre-roll reklam bağlantıları varsayılan olarak (`☑ Reklam videolarını gizle (< 2 dk)`) otomatik gizlenir.
+  - Her video kartında gerçek süre (`1:34:12`, `45:10`, `CANLI`) ve çözünürlük bilgisi görünür; sayfada yalnızca kısa reklam videosu varsa sağ yan panel gereksiz yere açılmaz.
+
+---
+
 ## v5.4.1 — BrowseHere Tarzı Sağ Yan Video Paneli, Aynı Pencerede Oynatma & Gelişmiş Akış Yakalayıcı
 - 📺 **BrowseHere Tarzı Sağ Yan Panel (`UI/MainForm.cs`):**
   - Yakalanan videolar artık ayrı pencere açmadan doğrudan tarayıcının **sağ yanında** (`🎬 Yakalanan Videolar`) listelenir.

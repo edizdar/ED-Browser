@@ -103,6 +103,7 @@ public sealed class MainForm : Form
     private CastToTvDialog? _activeCastDialog;
     private readonly Panel _streamDrawer;
     private readonly Label _streamDrawerTitle;
+    private readonly CheckBox _streamHideShortAdsChk;
     private readonly FlowLayoutPanel _streamDrawerList;
     private readonly TextBox _streamManualUrlBox;
     private readonly LocalLanCastServer _directPlayerServer = new();
@@ -1125,8 +1126,21 @@ public sealed class MainForm : Form
         sdFooter.Controls.Add(sdManualLbl);
         sdFooter.Controls.Add(sdManualRow);
 
+        _streamHideShortAdsChk = new CheckBox
+        {
+            Dock = DockStyle.Top,
+            Height = 24,
+            Checked = true,
+            Text = "Reklam videolarını gizle (< 2 dk)",
+            Font = new Font("Segoe UI", 8f),
+            BackColor = Color.Transparent,
+            UseMnemonic = false
+        };
+        _streamHideShortAdsChk.CheckedChanged += (_, _) => _ = RefreshStreamDrawerCardsAsync();
+
         _streamDrawer.Controls.Add(_streamDrawerList);
         _streamDrawer.Controls.Add(sdFooter);
+        _streamDrawer.Controls.Add(_streamHideShortAdsChk);
         _streamDrawer.Controls.Add(sdHeader);
 
         // Optional Opera/Yandex-Style Left Quick-Access Sidebar
@@ -2984,6 +2998,7 @@ public sealed class MainForm : Form
         _castBannerText.ForeColor = _palette.Green;
         _streamDrawer.BackColor = _palette.SurfaceBg;
         _streamDrawerTitle.ForeColor = _palette.Accent;
+        _streamHideShortAdsChk.ForeColor = _palette.TextSecondary;
         _streamManualUrlBox.BackColor = _palette.ElevatedBg;
         _streamManualUrlBox.ForeColor = _palette.TextPrimary;
         _castManageBtn.ApplyTheme(_palette);
@@ -3398,11 +3413,36 @@ public sealed class MainForm : Form
     private async Task RefreshStreamDrawerCardsAsync()
     {
         if (_activeTab is null || IsDisposed) return;
+        var pageUrl = _activeTab.Url ?? string.Empty;
         var streams = await _activeTab.DetectPageVideoUrlsAsync();
         if (IsDisposed) return;
 
-        _streamDrawerTitle.Text = streams.Count > 0
-            ? $"🎬 Yakalanan Videolar ({streams.Count})"
+        var probed = streams.Count > 0
+            ? await Task.WhenAll(streams.Take(12).Select(u => StreamSnifferHelper.ProbeStreamInfoAsync(u, pageUrl)))
+            : Array.Empty<StreamProbeInfo>();
+        if (IsDisposed) return;
+
+        bool hideShort = _streamHideShortAdsChk.Checked;
+        int hiddenCount = 0;
+        var visible = new List<StreamProbeInfo>();
+        foreach (var info in probed)
+        {
+            if (hideShort && info.IsShortAdClip)
+            {
+                hiddenCount++;
+                continue;
+            }
+            visible.Add(info);
+        }
+
+        if (visible.Count == 0 && !_streamDrawerPinnedByUser)
+        {
+            _streamDrawer.Visible = false;
+            return;
+        }
+
+        _streamDrawerTitle.Text = visible.Count > 0
+            ? $"🎬 Yakalanan Videolar ({visible.Count})"
             : "🎬 Yakalanan Videolar";
 
         _streamDrawerList.SuspendLayout();
@@ -3411,11 +3451,14 @@ public sealed class MainForm : Form
             foreach (Control old in _streamDrawerList.Controls) old.Dispose();
             _streamDrawerList.Controls.Clear();
 
-            if (streams.Count == 0)
+            if (visible.Count == 0)
             {
+                var emptyText = hiddenCount > 0
+                    ? $"{hiddenCount} kısa reklam videosu (< 2 dk) gizlendi.\nAna video başlayınca burada görünecek (veya üstteki kutuyu kaldır)."
+                    : "Henüz video akışı yakalanmadı.\nSayfada videoyu oynatıp 🔄 tıkla veya aşağıya .m3u8/.mp4 adresi yapıştır.";
                 _streamDrawerList.Controls.Add(new Label
                 {
-                    Text = "Henüz video akışı yakalanmadı.\nSayfada videoyu oynatıp 🔄 tıkla veya aşağıya .m3u8/.mp4 adresi yapıştır.",
+                    Text = emptyText,
                     Width = 254,
                     Height = 68,
                     Font = new Font("Segoe UI", 8.25f),
@@ -3425,13 +3468,19 @@ public sealed class MainForm : Form
                 return;
             }
 
-            foreach (var sUrl in streams.Take(10))
+            foreach (var info in visible.Take(10))
             {
-                var kind = StreamSnifferHelper.ClassifyStreamUrl(sUrl) ?? "Video";
+                var sUrl = info.Url;
                 var host = Uri.TryCreate(sUrl, UriKind.Absolute, out var u) ? u.Host : "";
                 var file = Uri.TryCreate(sUrl, UriKind.Absolute, out var u2) ? Path.GetFileName(u2.AbsolutePath) : sUrl;
                 if (string.IsNullOrWhiteSpace(file)) file = host;
                 if (file.Length > 34) file = file[..34] + "…";
+
+                var metaParts = new List<string> { info.Kind };
+                if (!string.IsNullOrWhiteSpace(info.QualityLabel)) metaParts.Add(info.QualityLabel);
+                var durText = info.FormatDuration();
+                if (!string.IsNullOrWhiteSpace(durText)) metaParts.Add(durText);
+                else if (!string.IsNullOrWhiteSpace(host)) metaParts.Add(host);
 
                 var card = new ModernCardPanel
                 {
@@ -3445,7 +3494,7 @@ public sealed class MainForm : Form
 
                 var badgeLbl = new Label
                 {
-                    Text = $"{kind}  •  {host}",
+                    Text = string.Join("  •  ", metaParts),
                     Location = new Point(8, 6),
                     Size = new Size(240, 17),
                     Font = new Font("Segoe UI", 7.75f, FontStyle.Bold),
@@ -3502,6 +3551,19 @@ public sealed class MainForm : Form
 
                 card.Controls.AddRange(new Control[] { badgeLbl, nameLbl, playSameBtn, playTabBtn, copyBtn, castBtn });
                 _streamDrawerList.Controls.Add(card);
+            }
+
+            if (hiddenCount > 0)
+            {
+                _streamDrawerList.Controls.Add(new Label
+                {
+                    Text = $"🛡 {hiddenCount} kısa reklam videosu (< 2 dk) filtrelendi.",
+                    Width = 254,
+                    Height = 20,
+                    Font = new Font("Segoe UI", 7.75f),
+                    ForeColor = _palette.Green,
+                    UseMnemonic = false
+                });
             }
         }
         finally
@@ -4669,6 +4731,22 @@ public sealed class MainForm : Form
                 && StreamSnifferHelper.ClassifyStreamUrl("https://cdn.example.com/movie/hd.mp4") == "MP4 Video"
                 && StreamSnifferHelper.ClassifyStreamUrl("https://cdn.example.com/app.js") is null,
                 "StreamSnifferHelper classifies M3U8/MP4 streams and ignores static JS/image assets");
+            var adM3u8 = StreamSnifferHelper.ParseM3u8Info("#EXTM3U\n#EXTINF:15.0,\nad1.ts\n#EXTINF:15.0,\nad2.ts\n#EXT-X-ENDLIST\n");
+            var movieMaster = StreamSnifferHelper.ParseM3u8Info("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=3000000,RESOLUTION=1920x1080\n1080.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=1500000,RESOLUTION=1280x720\n720.m3u8\n", new Uri("https://cdn.example.com/v/master.m3u8"));
+            Assert(adM3u8.DurationSeconds is > 29 and < 31 && !adM3u8.IsLive && movieMaster.Qualities.Contains("1080p") && movieMaster.Qualities.Contains("720p"),
+                "StreamSnifferHelper.ParseM3u8Info extracts exact duration (30s ad) & 1080p/720p qualities");
+            // Synthetic MP4 mvhd v0 box (timescale=1000, duration=15000 => 15.0s short ad)
+            var mvhdBytes = new byte[48];
+            mvhdBytes[8] = (byte)'m'; mvhdBytes[9] = (byte)'v'; mvhdBytes[10] = (byte)'h'; mvhdBytes[11] = (byte)'d';
+            mvhdBytes[12] = 0; // version 0
+            mvhdBytes[26] = 0x03; mvhdBytes[27] = 0xE8; // timescale = 1000
+            mvhdBytes[30] = 0x3A; mvhdBytes[31] = 0x98; // duration = 15000
+            var parsedMp4Dur = StreamSnifferHelper.TryParseMp4DurationSeconds(mvhdBytes);
+            var shortProbe = new StreamProbeInfo("https://cdn.example.com/ad.mp4", "MP4 Video", parsedMp4Dur, "720p", false, false, 1500000);
+            Assert(parsedMp4Dur is > 14.9 and < 15.1 && shortProbe.IsShortAdClip
+                && StreamSnifferHelper.IsLikelyAdVideoUrl("https://cdn.exoclick.com/vast/preroll.mp4")
+                && !StreamSnifferHelper.IsLikelyAdVideoUrl("https://cdn.moviesite.com/hd/1080p.mp4"),
+                "StreamSnifferHelper parses MP4 mvhd duration & filters <2min / VAST ad clips");
             var rewrittenHls = LocalLanCastServer.RewriteHlsPlaylist("#EXTM3U\n#EXTINF:6.0,\nseg01.ts\n", new Uri("https://cdn.example.com/v/master.m3u8"));
             Assert(rewrittenHls.Contains("/proxy?u=https%3A%2F%2Fcdn.example.com%2Fv%2Fseg01.ts"),
                 "LocalLanCastServer.RewriteHlsPlaylist rewrites relative HLS segments via Referer-aware /proxy");

@@ -148,7 +148,7 @@ public sealed class StorageService
             if (s.DohProvider == DohProvider.Off)
                 s.DohProvider = DohProvider.Cloudflare;
         }
-        s.Version = "5.4.1";
+        s.Version = "5.4.2";
         s.AutoSleepMinutes = Math.Clamp(s.AutoSleepMinutes, 1, 120);
         s.DeepUnloadMinutes = Math.Clamp(s.DeepUnloadMinutes, 2, 240);
         s.RendererProcessLimit = Math.Clamp(s.RendererProcessLimit, 1, 8);
