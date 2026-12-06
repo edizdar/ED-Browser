@@ -2,6 +2,16 @@
 
 ---
 
+## v5.4.1 — BrowseHere Tarzı Sağ Yan Video Paneli, Aynı Pencerede Oynatma & Gelişmiş Akış Yakalayıcı
+- 📺 **BrowseHere Tarzı Sağ Yan Panel (`UI/MainForm.cs`):**
+  - Yakalanan videolar artık ayrı pencere açmadan doğrudan tarayıcının **sağ yanında** (`🎬 Yakalanan Videolar`) listelenir.
+  - Her akış kartında **`▶ Aynı Pencerede`** (doğrudan mevcut sekmede/pencerede açar; üstteki **`← Siteye Dön`** ile anında siteye geri dönülür), **`+Sekme`**, **`📋 Kopyala`** ve **`📺 TV'ye Yayınla`** düğmeleri ile altta manuel `.m3u8`/`.mp4` yapıştırma kutusu bulunur.
+- 🔍 **Gelişmiş Akış Yakalayıcı (`UI/BrowserTab.cs`, `Services/MediaCastService.cs`):**
+  - Sayfa açılışında `<video>`, `<source>`, `performance` kaynakları ve HTML/JSON içi `.m3u8`/`.mp4`/`.webm`/`.mpd` adresleri otomatik taranır.
+  - `WebResourceResponseReceived` ile `Content-Type` (`video/mp4`, `video/webm`, `mpegurl`, `dash+xml`) başlıkları dinlenerek uzantısız ve `<iframe>` içi video akışları da yakalanır.
+
+---
+
 ## v5.4.0 — Doğrudan Video Akışı Yakalayıcı (`M3U8` / `M3U` / `MP4` / `MPD`) & Reklamsız Doğrudan Oynatıcı
 - 🎬 **Otomatik Video Akışı Yakalayıcı & Üst Bildirim Çubuğu (`Services/MediaCastService.cs`, `UI/BrowserTab.cs`, `UI/MainForm.cs`):**
   - DizdarTvBrowser'daki `StreamSniffer` mantığıyla herhangi bir web sitesindeki `.m3u8` (HLS), `.m3u` (IPTV), `.mp4`, `.webm`, `.mkv` ve `.mpd` akışları arka planda otomatik yakalanır.

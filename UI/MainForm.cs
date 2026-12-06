@@ -101,13 +101,13 @@ public sealed class MainForm : Form
     private readonly ModernButton _castManageBtn;
     private readonly ModernButton _castStopBtn;
     private CastToTvDialog? _activeCastDialog;
-    private readonly Panel _streamBanner;
-    private readonly Label _streamBannerText;
-    private readonly ModernButton _streamPlayBtn;
-    private readonly ModernButton _streamCopyBtn;
-    private readonly ModernButton _streamDismissBtn;
-    private DirectStreamPlayerDialog? _activeStreamPlayerDialog;
+    private readonly Panel _streamDrawer;
+    private readonly Label _streamDrawerTitle;
+    private readonly FlowLayoutPanel _streamDrawerList;
+    private readonly TextBox _streamManualUrlBox;
+    private readonly LocalLanCastServer _directPlayerServer = new();
     private string _dismissedStreamBannerUrl = string.Empty;
+    private bool _streamDrawerPinnedByUser;
 
     private readonly ModernCardPanel _findBar;
     private readonly RoundedTextBox _findInput;
@@ -1037,70 +1037,97 @@ public sealed class MainForm : Form
         _castBanner.Controls.Add(new Panel { Dock = DockStyle.Right, Width = 6 });
         _castBanner.Controls.Add(_castStopBtn);
 
-        // Sleek Live Video Stream Detection Banner (M3U8 / MP4 -> Ad-Free Direct Player)
-        _streamBanner = new Panel
+        // BrowseHere-Style Right-Side Detected Video Drawer (Same-Window Inline Player)
+        _streamDrawer = new Panel
         {
-            Dock = DockStyle.Top,
-            Height = 36,
+            Dock = DockStyle.Right,
+            Width = 290,
             Visible = false,
-            Padding = new Padding(14, 4, 14, 4)
+            Padding = new Padding(10, 10, 10, 10)
         };
-        _streamBannerText = new Label
+        var sdHeader = new Panel { Dock = DockStyle.Top, Height = 34, BackColor = Color.Transparent };
+        _streamDrawerTitle = new Label
         {
             Dock = DockStyle.Fill,
-            Text = "Video akışı yakalandı",
-            Font = new Font("Segoe UI", 8.75f, FontStyle.Bold),
+            Text = "🎬 Yakalanan Videolar",
+            Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
             TextAlign = ContentAlignment.MiddleLeft,
-            AutoEllipsis = true,
             UseMnemonic = false
         };
-        _streamPlayBtn = new ModernButton
+        var sdScanBtn = new ModernButton { Text = "🔄", Dock = DockStyle.Right, Width = 30, Height = 28 };
+        sdScanBtn.Click += async (_, _) =>
         {
-            Text = "▶ Reklamsız Doğrudan Oynat",
-            Primary = true,
-            Dock = DockStyle.Right,
-            Width = 196,
-            Height = 28
-        };
-        _streamPlayBtn.FitWidthToText(180, 22);
-        _streamPlayBtn.Click += (_, _) => _ = ShowDirectStreamPlayerAsync();
-
-        _streamCopyBtn = new ModernButton
-        {
-            Text = "📋 Adresi Kopyala",
-            Dock = DockStyle.Right,
-            Width = 124,
-            Height = 28
-        };
-        _streamCopyBtn.FitWidthToText(114, 22);
-        _streamCopyBtn.Click += (_, _) =>
-        {
-            var u = _activeTab?.LatestDetectedMediaUrl;
-            if (!string.IsNullOrEmpty(u))
+            if (_activeTab is not null)
             {
-                try { Clipboard.SetText(u); _streamBannerText.Text = "✓ Video akış adresi panoya kopyalandı (VLC / PotPlayer'da açabilirsin)"; } catch { }
+                await _activeTab.DetectPageVideoUrlsAsync();
+                await RefreshStreamDrawerCardsAsync();
             }
         };
-
-        _streamDismissBtn = new ModernButton
+        var sdCloseBtn = new ModernButton { Text = "✕", Dock = DockStyle.Right, Width = 30, Height = 28 };
+        sdCloseBtn.Click += (_, _) =>
         {
-            Text = "✕",
-            Dock = DockStyle.Right,
-            Width = 30,
-            Height = 28
-        };
-        _streamDismissBtn.Click += (_, _) =>
-        {
+            _streamDrawerPinnedByUser = false;
             _dismissedStreamBannerUrl = _activeTab?.Url ?? string.Empty;
-            _streamBanner.Visible = false;
+            _streamDrawer.Visible = false;
+        };
+        sdHeader.Controls.Add(_streamDrawerTitle);
+        sdHeader.Controls.Add(sdScanBtn);
+        sdHeader.Controls.Add(new Panel { Dock = DockStyle.Right, Width = 4 });
+        sdHeader.Controls.Add(sdCloseBtn);
+
+        _streamDrawerList = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            FlowDirection = FlowDirection.TopDown,
+            WrapContents = false,
+            AutoScroll = true,
+            Padding = new Padding(0, 6, 0, 6)
         };
 
-        _streamBanner.Controls.Add(_streamBannerText);
-        _streamBanner.Controls.Add(_streamCopyBtn);
-        _streamBanner.Controls.Add(new Panel { Dock = DockStyle.Right, Width = 6 });
-        _streamBanner.Controls.Add(_streamPlayBtn);
-        _streamBanner.Controls.Add(new Panel { Dock = DockStyle.Right, Width = 6 });
-        _streamBanner.Controls.Add(_streamDismissBtn);
+        var sdFooter = new Panel { Dock = DockStyle.Bottom, Height = 64, BackColor = Color.Transparent, Padding = new Padding(0, 6, 0, 0) };
+        var sdManualLbl = new Label
+        {
+            Dock = DockStyle.Top,
+            Height = 18,
+            Text = "Manuel M3U8 / MP4 adresi:",
+            Font = new Font("Segoe UI", 7.75f),
+            ForeColor = _palette.TextMuted,
+            UseMnemonic = false
+        };
+        var sdManualRow = new Panel { Dock = DockStyle.Bottom, Height = 32, BackColor = Color.Transparent };
+        _streamManualUrlBox = new TextBox
+        {
+            Dock = DockStyle.Fill,
+            BorderStyle = BorderStyle.FixedSingle,
+            Font = new Font("Segoe UI", 8.5f),
+            PlaceholderText = "https://.../video.m3u8 veya .mp4"
+        };
+        var sdManualPlay = new ModernButton { Text = "▶", Primary = true, Dock = DockStyle.Right, Width = 36, Height = 28 };
+        sdManualPlay.Click += (_, _) =>
+        {
+            var u = _streamManualUrlBox.Text.Trim();
+            if (u.StartsWith("http", StringComparison.OrdinalIgnoreCase))
+                _ = PlayStreamDirectAsync(u, inNewTab: false);
+        };
+        _streamManualUrlBox.KeyDown += (_, e) =>
+        {
+            if (e.KeyCode == Keys.Enter)
+            {
+                e.SuppressKeyPress = true;
+                var u = _streamManualUrlBox.Text.Trim();
+                if (u.StartsWith("http", StringComparison.OrdinalIgnoreCase))
+                    _ = PlayStreamDirectAsync(u, inNewTab: false);
+            }
+        };
+        sdManualRow.Controls.Add(_streamManualUrlBox);
+        sdManualRow.Controls.Add(new Panel { Dock = DockStyle.Right, Width = 4 });
+        sdManualRow.Controls.Add(sdManualPlay);
+        sdFooter.Controls.Add(sdManualLbl);
+        sdFooter.Controls.Add(sdManualRow);
+
+        _streamDrawer.Controls.Add(_streamDrawerList);
+        _streamDrawer.Controls.Add(sdFooter);
+        _streamDrawer.Controls.Add(sdHeader);
 
         // Optional Opera/Yandex-Style Left Quick-Access Sidebar
         _leftSidebar = new Panel
@@ -1153,8 +1180,8 @@ public sealed class MainForm : Form
         Controls.Add(_devToolsPanel);
         Controls.Add(_sidePanel);
         Controls.Add(_pwBanner);
+        Controls.Add(_streamDrawer);
         Controls.Add(_castBanner);
-        Controls.Add(_streamBanner);
         Controls.Add(_mobileBanner);
         Controls.Add(_translateBanner);
         Controls.Add(_extInstallBanner);
@@ -1509,6 +1536,7 @@ public sealed class MainForm : Form
             UpdateAdShieldBadge();
             UpdateExtensionStoreBanner();
             UpdateTranslateUi();
+            UpdateStreamBannerForActiveTab();
         }
     }
 
@@ -2398,6 +2426,7 @@ public sealed class MainForm : Form
         {
             _translateBanner.Visible = false;
             UpdateTranslateUi();
+            UpdateStreamBannerForActiveTab();
             MessageBox.Show(this, "Sayfa çevrilemedi:\n" + res.Error, "Sayfa Çevirisi", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
@@ -2653,7 +2682,7 @@ public sealed class MainForm : Form
             if (_leftSidebar.Visible) _leftSidebar.Visible = false;
             if (_mobileBanner.Visible) _mobileBanner.Visible = false;
             if (_castBanner.Visible) _castBanner.Visible = false;
-            if (_streamBanner.Visible) _streamBanner.Visible = false;
+            if (_streamDrawer.Visible) _streamDrawer.Visible = false;
             FormBorderStyle = FormBorderStyle.None;
             // Reset to Normal before Maximized so borderless fullscreen covers the Windows taskbar
             WindowState = FormWindowState.Normal;
@@ -2953,8 +2982,10 @@ public sealed class MainForm : Form
 
         _castBanner.BackColor = _palette.ElevatedBg;
         _castBannerText.ForeColor = _palette.Green;
-        _streamBanner.BackColor = _palette.ElevatedBg;
-        _streamBannerText.ForeColor = _palette.Accent;
+        _streamDrawer.BackColor = _palette.SurfaceBg;
+        _streamDrawerTitle.ForeColor = _palette.Accent;
+        _streamManualUrlBox.BackColor = _palette.ElevatedBg;
+        _streamManualUrlBox.ForeColor = _palette.TextPrimary;
         _castManageBtn.ApplyTheme(_palette);
         _castStopBtn.ApplyTheme(_palette);
 
@@ -3336,87 +3367,188 @@ public sealed class MainForm : Form
     private void OnTabMediaStreamDetected(BrowserTab tab, string streamUrl)
     {
         if (tab != _activeTab) return;
-        if (_activeStreamPlayerDialog is { IsDisposed: false, Visible: true })
-            _ = RefreshOpenStreamPlayerAsync();
         UpdateStreamBannerForActiveTab();
     }
 
     private void UpdateStreamBannerForActiveTab()
     {
-        if (_isFullscreen || _activeTab is null || _activeTab.DetectedMediaCount == 0)
+        bool isDirectTab = _activeTab?.Url?.StartsWith("http://127.0.0.1:", StringComparison.OrdinalIgnoreCase) ?? false;
+        if (_isFullscreen || _activeTab is null || isDirectTab)
         {
-            _streamBanner.Visible = false;
+            _streamDrawer.Visible = false;
             return;
         }
-        if (!string.IsNullOrEmpty(_dismissedStreamBannerUrl) &&
+        if (!_streamDrawerPinnedByUser && _activeTab.DetectedMediaCount == 0)
+        {
+            _streamDrawer.Visible = false;
+            return;
+        }
+        if (!_streamDrawerPinnedByUser &&
+            !string.IsNullOrEmpty(_dismissedStreamBannerUrl) &&
             string.Equals(_dismissedStreamBannerUrl, _activeTab.Url, StringComparison.OrdinalIgnoreCase))
         {
-            _streamBanner.Visible = false;
+            _streamDrawer.Visible = false;
             return;
         }
 
-        var latest = _activeTab.LatestDetectedMediaUrl ?? string.Empty;
-        var kind = StreamSnifferHelper.ClassifyStreamUrl(latest) ?? "Video";
-        _streamBannerText.Text = $"🎬 Video akışı yakalandı ({kind} • {_activeTab.DetectedMediaCount} akış) — İstersen sitedeki oynatıcı yerine reklamsız doğrudan izleyebilirsin";
-        _streamBanner.Visible = true;
+        _streamDrawer.Visible = true;
+        _ = RefreshStreamDrawerCardsAsync();
     }
 
-    private async Task RefreshOpenStreamPlayerAsync()
+    private async Task RefreshStreamDrawerCardsAsync()
     {
-        if (_activeStreamPlayerDialog is null || _activeStreamPlayerDialog.IsDisposed || _activeTab is null) return;
+        if (_activeTab is null || IsDisposed) return;
         var streams = await _activeTab.DetectPageVideoUrlsAsync();
-        if (_activeStreamPlayerDialog is not null && !_activeStreamPlayerDialog.IsDisposed)
-            _activeStreamPlayerDialog.UpdateDetectedStreams(streams, _activeTab.Url ?? "", _activeTab.Title ?? "");
+        if (IsDisposed) return;
+
+        _streamDrawerTitle.Text = streams.Count > 0
+            ? $"🎬 Yakalanan Videolar ({streams.Count})"
+            : "🎬 Yakalanan Videolar";
+
+        _streamDrawerList.SuspendLayout();
+        try
+        {
+            foreach (Control old in _streamDrawerList.Controls) old.Dispose();
+            _streamDrawerList.Controls.Clear();
+
+            if (streams.Count == 0)
+            {
+                _streamDrawerList.Controls.Add(new Label
+                {
+                    Text = "Henüz video akışı yakalanmadı.\nSayfada videoyu oynatıp 🔄 tıkla veya aşağıya .m3u8/.mp4 adresi yapıştır.",
+                    Width = 254,
+                    Height = 68,
+                    Font = new Font("Segoe UI", 8.25f),
+                    ForeColor = _palette.TextMuted,
+                    UseMnemonic = false
+                });
+                return;
+            }
+
+            foreach (var sUrl in streams.Take(10))
+            {
+                var kind = StreamSnifferHelper.ClassifyStreamUrl(sUrl) ?? "Video";
+                var host = Uri.TryCreate(sUrl, UriKind.Absolute, out var u) ? u.Host : "";
+                var file = Uri.TryCreate(sUrl, UriKind.Absolute, out var u2) ? Path.GetFileName(u2.AbsolutePath) : sUrl;
+                if (string.IsNullOrWhiteSpace(file)) file = host;
+                if (file.Length > 34) file = file[..34] + "…";
+
+                var card = new ModernCardPanel
+                {
+                    Width = 256,
+                    Height = 84,
+                    Margin = new Padding(0, 0, 0, 8),
+                    Padding = new Padding(8),
+                    FillColor = _palette.ElevatedBg,
+                    BorderColor = _palette.Border
+                };
+
+                var badgeLbl = new Label
+                {
+                    Text = $"{kind}  •  {host}",
+                    Location = new Point(8, 6),
+                    Size = new Size(240, 17),
+                    Font = new Font("Segoe UI", 7.75f, FontStyle.Bold),
+                    ForeColor = _palette.Accent,
+                    BackColor = Color.Transparent,
+                    AutoEllipsis = true,
+                    UseMnemonic = false
+                };
+                var nameLbl = new Label
+                {
+                    Text = file,
+                    Location = new Point(8, 24),
+                    Size = new Size(240, 18),
+                    Font = new Font("Segoe UI", 8f),
+                    ForeColor = _palette.TextPrimary,
+                    BackColor = Color.Transparent,
+                    AutoEllipsis = true,
+                    UseMnemonic = false
+                };
+
+                var targetUrl = sUrl;
+                var playSameBtn = new ModernButton
+                {
+                    Text = "▶ Aynı Pencerede",
+                    Primary = true,
+                    Location = new Point(8, 48),
+                    Size = new Size(124, 28)
+                };
+                playSameBtn.Click += (_, _) => _ = PlayStreamDirectAsync(targetUrl, inNewTab: false);
+
+                var playTabBtn = new ModernButton
+                {
+                    Text = "+Sekme",
+                    Location = new Point(136, 48),
+                    Size = new Size(56, 28)
+                };
+                playTabBtn.Click += (_, _) => _ = PlayStreamDirectAsync(targetUrl, inNewTab: true);
+
+                var copyBtn = new ModernButton
+                {
+                    Text = "📋",
+                    Location = new Point(196, 48),
+                    Size = new Size(26, 28)
+                };
+                copyBtn.Click += (_, _) => { try { Clipboard.SetText(targetUrl); } catch { } };
+
+                var castBtn = new ModernButton
+                {
+                    Text = "📺",
+                    Location = new Point(224, 48),
+                    Size = new Size(26, 28)
+                };
+                castBtn.Click += (_, _) => _ = ShowCastToTvDialogAsync();
+
+                card.Controls.AddRange(new Control[] { badgeLbl, nameLbl, playSameBtn, playTabBtn, copyBtn, castBtn });
+                _streamDrawerList.Controls.Add(card);
+            }
+        }
+        finally
+        {
+            _streamDrawerList.ResumeLayout();
+        }
     }
 
-    private async Task ShowDirectStreamPlayerAsync(string? explicitUrl = null)
+    private async Task PlayStreamDirectAsync(string streamUrl, bool inNewTab)
     {
         try
         {
             var streams = _activeTab is not null
                 ? await _activeTab.DetectPageVideoUrlsAsync()
                 : new List<string>();
-            if (!string.IsNullOrWhiteSpace(explicitUrl) && !streams.Contains(explicitUrl, StringComparer.OrdinalIgnoreCase))
-                streams.Insert(0, explicitUrl);
+            if (!string.IsNullOrWhiteSpace(streamUrl) && !streams.Contains(streamUrl, StringComparer.OrdinalIgnoreCase))
+                streams.Insert(0, streamUrl);
 
             var pageUrl = _activeTab?.Url ?? string.Empty;
             var pageTitle = _activeTab?.Title ?? "Doğrudan Video Oynatıcı";
 
-            if (_activeStreamPlayerDialog is { IsDisposed: false })
-            {
-                _activeStreamPlayerDialog.UpdateDetectedStreams(streams, pageUrl, pageTitle);
-                if (!_activeStreamPlayerDialog.Visible) _activeStreamPlayerDialog.Show(this);
-                _activeStreamPlayerDialog.BringToFront();
-                _activeStreamPlayerDialog.Activate();
-                if (!string.IsNullOrWhiteSpace(explicitUrl))
-                    _ = _activeStreamPlayerDialog.PlayCurrentUrlAsync();
-                return;
-            }
+            _directPlayerServer.SetCandidateStreams(streams);
+            _directPlayerServer.StartOrUpdate(streamUrl, pageUrl, pageTitle);
+            var directUrl = $"{_directPlayerServer.LocalDirectPlayerUrl}?t={DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}";
 
-            var dlg = new DirectStreamPlayerDialog(
-                _ctx,
-                _palette,
-                streams,
-                pageUrl,
-                pageTitle,
-                async () =>
-                {
-                    var list = _activeTab is not null
-                        ? await _activeTab.DetectPageVideoUrlsAsync()
-                        : new List<string>();
-                    return (list, _activeTab?.Url ?? "", _activeTab?.Title ?? "");
-                },
-                _streamUrl => { _ = ShowCastToTvDialogAsync(); });
+            _streamDrawerPinnedByUser = false;
+            _streamDrawer.Visible = false;
 
-            dlg.FormClosed += (_, _) =>
-            {
-                if (_activeStreamPlayerDialog == dlg)
-                    _activeStreamPlayerDialog = null;
-            };
-            _activeStreamPlayerDialog = dlg;
-            dlg.Show(this);
+            if (inNewTab || _activeTab is null)
+                await AddTabAsync(directUrl);
+            else
+                await _activeTab.NavigateAsync(directUrl);
         }
         catch { }
+    }
+
+    private async Task ShowDirectStreamPlayerAsync(string? explicitUrl = null)
+    {
+        if (!string.IsNullOrWhiteSpace(explicitUrl))
+        {
+            await PlayStreamDirectAsync(explicitUrl, inNewTab: false);
+            return;
+        }
+        _streamDrawerPinnedByUser = true;
+        _dismissedStreamBannerUrl = string.Empty;
+        _streamDrawer.Visible = true;
+        await RefreshStreamDrawerCardsAsync();
     }
 
     private async Task ShowCastToTvDialogAsync()
@@ -3839,6 +3971,7 @@ public sealed class MainForm : Form
         _ctx.VpnRouter.FailoverServerPromoted -= OnVpnFailoverPromoted;
         _ctx.VpnRouter.PoolExhausted -= OnVpnPoolExhausted;
         try { _activeCastDialog?.ForceCloseAndDispose(); } catch { }
+        try { _directPlayerServer.Dispose(); } catch { }
         _memoryTimer.Stop();
         _autocompletePopup.Dispose();
         _activeAppMenu?.SafeClose();

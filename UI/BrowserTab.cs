@@ -228,6 +228,7 @@ public sealed class BrowserTab : IDisposable
 
             core.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All);
             core.WebResourceRequested += OnWebResourceRequested;
+            core.WebResourceResponseReceived += OnWebResourceResponseReceived;
             core.NavigationStarting += OnNavigationStarting;
             core.NavigationCompleted += OnNavigationCompleted;
             core.DocumentTitleChanged += OnDocumentTitleChanged;
@@ -698,20 +699,58 @@ public sealed class BrowserTab : IDisposable
         // Capture direct media stream URLs (.m3u8, .m3u, .mpd, .mp4, .webm) for Direct Video Player & TV Cast
         if (IsCastableMediaUrl(reqUrl, e.ResourceContext) || StreamSnifferHelper.ClassifyStreamUrl(reqUrl) is not null)
         {
-            bool added = false;
-            lock (_detectedMediaStreams)
-            {
-                if (!_detectedMediaStreams.Contains(reqUrl, StringComparer.OrdinalIgnoreCase))
-                {
-                    _detectedMediaStreams.Insert(0, reqUrl);
-                    if (_detectedMediaStreams.Count > 16)
-                        _detectedMediaStreams.RemoveAt(_detectedMediaStreams.Count - 1);
-                    added = true;
-                }
-            }
-            if (added)
-                MediaStreamDetected?.Invoke(this, reqUrl);
+            RecordDetectedMediaStream(reqUrl);
         }
+    }
+
+    private void OnWebResourceResponseReceived(object? sender, CoreWebView2WebResourceResponseReceivedEventArgs e)
+    {
+        try
+        {
+            var reqUrl = e.Request.Uri;
+            if (string.IsNullOrWhiteSpace(reqUrl) || !reqUrl.StartsWith("http", StringComparison.OrdinalIgnoreCase))
+                return;
+            if (_ctx.AdBlocker.ShouldBlock(reqUrl, _topHost, _ctx.Settings.AdBlockWhitelistHosts))
+                return;
+
+            string ct = string.Empty;
+            try { ct = e.Response.Headers.GetHeader("Content-Type") ?? string.Empty; } catch { }
+            if (string.IsNullOrWhiteSpace(ct)) return;
+
+            var lowCt = ct.ToLowerInvariant();
+            bool isMediaResponse =
+                lowCt.Contains("mpegurl") ||
+                lowCt.Contains("dash+xml") ||
+                lowCt.StartsWith("video/mp4") ||
+                lowCt.StartsWith("video/webm") ||
+                lowCt.StartsWith("video/x-matroska") ||
+                lowCt.StartsWith("video/ogg");
+
+            if (isMediaResponse)
+                RecordDetectedMediaStream(reqUrl);
+        }
+        catch { }
+    }
+
+    private void RecordDetectedMediaStream(string url)
+    {
+        if (string.IsNullOrWhiteSpace(url) || !url.StartsWith("http", StringComparison.OrdinalIgnoreCase))
+            return;
+        if (url.StartsWith("http://127.0.0.1:", StringComparison.OrdinalIgnoreCase))
+            return;
+        bool added = false;
+        lock (_detectedMediaStreams)
+        {
+            if (!_detectedMediaStreams.Contains(url, StringComparer.OrdinalIgnoreCase))
+            {
+                _detectedMediaStreams.Insert(0, url);
+                if (_detectedMediaStreams.Count > 16)
+                    _detectedMediaStreams.RemoveAt(_detectedMediaStreams.Count - 1);
+                added = true;
+            }
+        }
+        if (added)
+            MediaStreamDetected?.Invoke(this, url);
     }
 
     private static bool IsCastableMediaUrl(string url, CoreWebView2WebResourceContext ctx)
@@ -813,6 +852,7 @@ public sealed class BrowserTab : IDisposable
         if (e.IsSuccess && WebView?.CoreWebView2 is not null)
         {
             _ = _ctx.Favicons.FetchAndCacheAsync(Url, FaviconUri);
+            _ = ScanPageForVideoStreamsDelayedAsync();
             if (_ctx.Settings.AdBlockEnabled && _ctx.Settings.CosmeticAdBlockEnabled &&
                 !_ctx.Settings.AdBlockWhitelistHosts.Contains(_topHost, StringComparer.OrdinalIgnoreCase))
             {
@@ -2076,6 +2116,19 @@ public sealed class BrowserTab : IDisposable
         }
     }
 
+    private async Task ScanPageForVideoStreamsDelayedAsync()
+    {
+        try
+        {
+            await Task.Delay(700);
+            if (_disposed || WebView?.CoreWebView2 is null) return;
+            var found = await DetectPageVideoUrlsAsync();
+            foreach (var u in found)
+                RecordDetectedMediaStream(u);
+        }
+        catch { }
+    }
+
     public async Task<List<string>> DetectPageVideoUrlsAsync()
     {
         var results = new List<string>();
@@ -2087,10 +2140,25 @@ public sealed class BrowserTab : IDisposable
             const string js = """
                 (function() {
                     const out = [];
+                    function add(u) {
+                        if (!u || typeof u !== 'string') return;
+                        u = u.replace(/\\\//g, '/').trim();
+                        if (/^https?:\/\//i.test(u) && !/^http:\/\/127\.0\.0\.1:/i.test(u) && !out.includes(u)) out.push(u);
+                    }
                     document.querySelectorAll('video, video source').forEach(el => {
-                        const u = el.currentSrc || el.src || '';
-                        if (u && /^https?:\/\//i.test(u) && !out.includes(u)) out.push(u);
+                        add(el.currentSrc || el.src || el.getAttribute('data-src') || '');
                     });
+                    try {
+                        performance.getEntriesByType('resource').forEach(r => {
+                            if (r && r.name && /\.(m3u8|m3u|mp4|webm|mpd)(\?|#|$)/i.test(r.name)) add(r.name);
+                        });
+                    } catch(_) {}
+                    try {
+                        const html = document.documentElement ? document.documentElement.innerHTML : '';
+                        const re = /https?:\\?\/\\?\/[^"'\\\s<>]{8,}?\.(?:m3u8|mp4|webm|mpd)(?:\?[^"'\\\s<>]*)?/gi;
+                        const matches = html.match(re) || [];
+                        for (let i = 0; i < Math.min(matches.length, 24); i++) add(matches[i]);
+                    } catch(_) {}
                     return JSON.stringify(out);
                 })();
                 """;
@@ -2104,8 +2172,9 @@ public sealed class BrowserTab : IDisposable
                     if (domUrls is not null)
                     {
                         foreach (var u in domUrls)
-                            if (!results.Contains(u, StringComparer.OrdinalIgnoreCase))
-                                results.Insert(0, u);
+                            if (!_ctx.AdBlocker.ShouldBlock(u, _topHost, _ctx.Settings.AdBlockWhitelistHosts) &&
+                                !results.Contains(u, StringComparer.OrdinalIgnoreCase))
+                                results.Add(u);
                     }
                 }
             }

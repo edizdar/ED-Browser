@@ -855,6 +855,16 @@ public sealed class LocalLanCastServer : IDisposable
     private string _title = "ED Browser Yayını";
     private volatile byte[]? _tabFrameJpeg;
     private long _frameSeq;
+    private List<string> _candidateStreams = new();
+
+    public void SetCandidateStreams(IEnumerable<string> streams)
+    {
+        _candidateStreams = streams
+            .Where(u => !string.IsNullOrWhiteSpace(u) && u.StartsWith("http", StringComparison.OrdinalIgnoreCase))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Take(16)
+            .ToList();
+    }
 
     public int Port { get; private set; }
     public string LanIp { get; private set; } = "127.0.0.1";
@@ -945,6 +955,16 @@ public sealed class LocalLanCastServer : IDisposable
                 }
                 else if (path.StartsWith("/stream", StringComparison.OrdinalIgnoreCase))
                     await ServeStreamRelayAsync(ns, method == "HEAD", rangeHeader, ct, null).ConfigureAwait(false);
+                else if (path.StartsWith("/switch", StringComparison.OrdinalIgnoreCase))
+                {
+                    var qIdx = path.IndexOf("u=", StringComparison.OrdinalIgnoreCase);
+                    var target = qIdx >= 0 ? Uri.UnescapeDataString(path[(qIdx + 2)..]) : string.Empty;
+                    if (!string.IsNullOrWhiteSpace(target) && target.StartsWith("http", StringComparison.OrdinalIgnoreCase))
+                        _upstreamUrl = target;
+                    var redir = Encoding.ASCII.GetBytes($"HTTP/1.1 302 Found\r\nLocation: /direct?t={DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    await ns.WriteAsync(redir, ct).ConfigureAwait(false);
+                    await ns.FlushAsync(ct).ConfigureAwait(false);
+                }
                 else if (path.StartsWith("/direct", StringComparison.OrdinalIgnoreCase))
                     await ServeDirectPlayerHtmlAsync(ns, ct).ConfigureAwait(false);
                 else
@@ -1066,28 +1086,53 @@ public sealed class LocalLanCastServer : IDisposable
     private async Task ServeDirectPlayerHtmlAsync(NetworkStream ns, CancellationToken ct)
     {
         var safeTitle = WebUtility.HtmlEncode(string.IsNullOrWhiteSpace(_title) ? "ED Browser Doğrudan Video Oynatıcı" : _title);
-        var isHls = _upstreamUrl.Contains(".m3u8", StringComparison.OrdinalIgnoreCase) ||
-                    _upstreamUrl.Contains(".m3u", StringComparison.OrdinalIgnoreCase);
+        var currentUrl = _upstreamUrl ?? string.Empty;
+        var safeCurUrl = WebUtility.HtmlEncode(currentUrl);
+        var hasVideo = !string.IsNullOrWhiteSpace(currentUrl);
+        var isHls = currentUrl.Contains(".m3u8", StringComparison.OrdinalIgnoreCase) ||
+                    currentUrl.Contains(".m3u", StringComparison.OrdinalIgnoreCase);
+
+        var optsSb = new StringBuilder();
+        var list = _candidateStreams.Count > 0 ? _candidateStreams : (hasVideo ? new List<string> { currentUrl } : new List<string>());
+        foreach (var sUrl in list)
+        {
+            var kind = StreamSnifferHelper.ClassifyStreamUrl(sUrl) ?? "Video";
+            var label = sUrl.Length > 68 ? sUrl[..68] + "…" : sUrl;
+            var sel = sUrl.Equals(currentUrl, StringComparison.OrdinalIgnoreCase) ? " selected" : "";
+            optsSb.Append($"<option value=\"{WebUtility.HtmlEncode(sUrl)}\"{sel}>[{WebUtility.HtmlEncode(kind)}] {WebUtility.HtmlEncode(label)}</option>");
+        }
+        var optsHtml = optsSb.ToString();
+
         var html = $$"""
             <!DOCTYPE html>
             <html lang="tr">
             <head>
               <meta charset="utf-8" />
               <meta name="viewport" content="width=device-width,initial-scale=1" />
-              <title>{{safeTitle}}</title>
+              <title>▶ {{safeTitle}} — ED Browser Oynatıcı</title>
               <style>
-                html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hidden;font-family:system-ui,Segoe UI,sans-serif;}
-                video{width:100vw;height:100vh;background:#000;outline:none;}
-                #hud{position:fixed;top:12px;right:14px;display:flex;gap:6px;z-index:10;opacity:0;transition:opacity .2s;}
-                body:hover #hud{opacity:1;}
-                .pill{background:rgba(15,23,42,.82);color:#e2e8f0;border:1px solid rgba(148,163,184,.35);border-radius:8px;padding:5px 10px;font-size:12px;font-weight:600;cursor:pointer;}
-                .pill:hover{background:rgba(56,189,248,.25);border-color:#38bdf8;}
-                #err{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:rgba(127,29,29,.92);color:#fecaca;padding:8px 16px;border-radius:8px;font-size:13px;display:none;}
+                html,body{margin:0;padding:0;width:100%;height:100%;background:#05070c;color:#e2e8f0;overflow:hidden;font-family:system-ui,Segoe UI,sans-serif;display:flex;flex-direction:column;}
+                #topbar{background:#0f1422;border-bottom:1px solid #1e293b;padding:8px 12px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;z-index:20;}
+                #urlBox{flex:1;min-width:200px;background:#171e30;color:#f1f5f9;border:1px solid #334155;border-radius:7px;padding:6px 10px;font-size:12.5px;outline:none;}
+                #urlBox:focus{border-color:#38bdf8;}
+                select.ctl{background:#171e30;color:#e2e8f0;border:1px solid #334155;border-radius:7px;padding:6px 8px;font-size:12px;max-width:280px;}
+                .btn{background:#1e293b;color:#e2e8f0;border:1px solid #334155;border-radius:7px;padding:6px 11px;font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap;}
+                .btn:hover{background:#334155;border-color:#38bdf8;}
+                .btn.pri{background:#38bdf8;color:#0b1120;border-color:#38bdf8;}
+                .btn.pri:hover{background:#7dd3fc;}
+                #stage{flex:1;position:relative;background:#000;display:flex;align-items:center;justify-content:center;overflow:hidden;}
+                video{width:100%;height:100%;background:#000;outline:none;}
+                #msg{position:absolute;bottom:22px;left:50%;transform:translateX(-50%);background:rgba(15,23,42,.92);color:#bae6fd;border:1px solid #38bdf8;padding:8px 16px;border-radius:8px;font-size:13px;display:none;z-index:30;}
               </style>
             </head>
             <body>
-              <div id="hud">
-                <select id="spd" class="pill" title="Oynatma Hızı">
+              <div id="topbar">
+                <button id="backBtn" class="btn" title="Önceki siteye geri dön">← Siteye Dön</button>
+                <select id="streamSel" class="ctl" title="Yakalanan Video Akışları">{{optsHtml}}</select>
+                <input id="urlBox" type="text" value="{{safeCurUrl}}" placeholder="Doğrudan .m3u8 / .m3u / .mp4 / .webm video adresi yapıştır..." />
+                <button id="playBtn" class="btn pri">▶ Oynat</button>
+                <button id="copyBtn" class="btn" title="Akış adresini kopyala (VLC / PotPlayer)">📋 Kopyala</button>
+                <select id="spd" class="ctl" title="Oynatma Hızı">
                   <option value="0.5">0.5x</option>
                   <option value="0.75">0.75x</option>
                   <option value="1" selected>1.0x</option>
@@ -1095,28 +1140,50 @@ public sealed class LocalLanCastServer : IDisposable
                   <option value="1.5">1.5x</option>
                   <option value="2">2.0x</option>
                 </select>
-                <button id="pip" class="pill" title="Pencere İçinde Pencere">PiP</button>
-                <button id="fs" class="pill" title="Tam Ekran (F)">⛶ Tam Ekran</button>
+                <button id="pip" class="btn" title="Pencere İçinde Pencere">PiP</button>
+                <button id="fs" class="btn" title="Tam Ekran (F)">⛶ Tam Ekran</button>
               </div>
-              <video id="v" controls autoplay playsinline></video>
-              <div id="err"></div>
+              <div id="stage">
+                <video id="v" controls autoplay playsinline></video>
+                <div id="msg"></div>
+              </div>
               <script>
                 const v = document.getElementById('v');
-                const err = document.getElementById('err');
+                const msg = document.getElementById('msg');
+                const sel = document.getElementById('streamSel');
+                const box = document.getElementById('urlBox');
+                const hasVideo = {{(hasVideo ? "true" : "false")}};
                 const isHls = {{(isHls ? "true" : "false")}};
-                function showErr(m){ err.textContent = m; err.style.display = 'block'; }
+                function showMsg(t, ms){ msg.textContent = t; msg.style.display = 'block'; if (ms) setTimeout(() => { msg.style.display = 'none'; }, ms); }
+                function goPlay() {
+                  const u = (box.value || '').trim();
+                  if (!u || !/^https?:\/\//i.test(u)) { showMsg('Geçerli bir http/https video adresi girin.', 3000); return; }
+                  location.href = '/switch?u=' + encodeURIComponent(u);
+                }
+                document.getElementById('backBtn').onclick = () => { history.back(); };
+                if (sel && sel.options.length === 0) sel.style.display = 'none';
+                sel.onchange = () => { box.value = sel.value; goPlay(); };
+                document.getElementById('playBtn').onclick = goPlay;
+                box.addEventListener('keydown', e => { if (e.key === 'Enter') goPlay(); });
+                document.getElementById('copyBtn').onclick = () => {
+                  const u = (box.value || '').trim();
+                  if (u && navigator.clipboard) navigator.clipboard.writeText(u).then(() => showMsg('Akış adresi panoya kopyalandı!', 2200));
+                };
                 document.getElementById('spd').onchange = e => { v.playbackRate = parseFloat(e.target.value) || 1; };
                 document.getElementById('pip').onclick = () => { if (document.pictureInPictureElement) document.exitPictureInPicture(); else if (v.requestPictureInPicture) v.requestPictureInPicture().catch(()=>{}); };
                 document.getElementById('fs').onclick = () => { if (document.fullscreenElement) document.exitFullscreen(); else v.requestFullscreen().catch(()=>{}); };
                 v.ondblclick = () => { if (document.fullscreenElement) document.exitFullscreen(); else v.requestFullscreen().catch(()=>{}); };
                 document.addEventListener('keydown', e => {
+                  if (document.activeElement === box) return;
                   if (e.code === 'Space') { e.preventDefault(); v.paused ? v.play() : v.pause(); }
                   else if (e.code === 'ArrowRight') { v.currentTime = Math.min(v.duration || 1e9, v.currentTime + 10); }
                   else if (e.code === 'ArrowLeft') { v.currentTime = Math.max(0, v.currentTime - 10); }
                   else if (e.key === 'f' || e.key === 'F') { if (document.fullscreenElement) document.exitFullscreen(); else v.requestFullscreen().catch(()=>{}); }
                   else if (e.key === 'm' || e.key === 'M') { v.muted = !v.muted; }
                 });
-                if (isHls) {
+                if (!hasVideo) {
+                  showMsg('Yukarıya bir .m3u8 / .m3u / .mp4 adresi yapıştırıp ▶ Oynat butonuna bas.', 0);
+                } else if (isHls) {
                   if (v.canPlayType('application/vnd.apple.mpegurl')) {
                     v.src = '/stream';
                   } else {
@@ -1128,7 +1195,7 @@ public sealed class LocalLanCastServer : IDisposable
                         h.loadSource('/stream');
                         h.attachMedia(v);
                         h.on(Hls.Events.MANIFEST_PARSED, () => v.play().catch(()=>{}));
-                        h.on(Hls.Events.ERROR, (_, d) => { if (d.fatal) showErr('HLS akış hatası: ' + d.details); });
+                        h.on(Hls.Events.ERROR, (_, d) => { if (d.fatal) showMsg('HLS akış hatası: ' + d.details, 0); });
                       } else { v.src = '/stream'; }
                     };
                     s.onerror = () => { v.src = '/stream'; };
