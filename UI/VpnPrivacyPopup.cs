@@ -5,10 +5,9 @@ using EDBrowser.Services;
 namespace EDBrowser.UI;
 
 /// <summary>
-/// Opera-VPN-style effortless 1-Click VPN popup:
-/// Big ON/OFF switch, 4 clean Location pills (En İyi Konum / Avrupa / Amerika / Asya),
-/// instant 1-click server rotation, live speed & exit IP badge, plus a collapsible
-/// Advanced & Privacy Shield drawer (Kill Switch, WARP, Tor, Custom Profiles, DoH, AdBlock).
+/// Clean 1-Click Private DNS (DoH — one.one.one.one / AdGuard / Quad9 / Google)
+/// & Privacy Shield popup, with an optional collapsible Advanced drawer for
+/// Cloudflare WARP, Tor, and Custom SOCKS5/HTTPS Proxy.
 /// </summary>
 public sealed class VpnPrivacyPopup : Form
 {
@@ -22,32 +21,29 @@ public sealed class VpnPrivacyPopup : Form
     private const int VK_LBUTTON = 0x01;
     private const int VK_RBUTTON = 0x02;
 
-    private static readonly ProxyMode[] ModeOrder =
+    private static readonly (DohProvider Provider, string Label, string Host)[] DnsProviders =
     {
-        ProxyMode.FreeCommunity,
+        (DohProvider.Cloudflare, "1.1.1.1 Cloudflare", "one.one.one.one"),
+        (DohProvider.AdGuard, "AdGuard DNS", "dns.adguard-dns.com"),
+        (DohProvider.Quad9, "Quad9 Güvenli", "dns.quad9.net"),
+        (DohProvider.Google, "8.8.8.8 Google", "dns.google")
+    };
+
+    private static readonly ProxyMode[] AdvancedModes =
+    {
         ProxyMode.CloudflareWarp,
         ProxyMode.Tor,
         ProxyMode.Custom
     };
 
-    private static readonly (string Code, string Label)[] Regions =
-    {
-        ("ALL", "En İyi Konum"),
-        ("EU", "Avrupa"),
-        ("US", "Amerika"),
-        ("AS", "Asya")
-    };
-
-    private static List<FreeVpnServer> _cachedServers = new();
-
     private readonly Form? _ownerForm;
     private readonly BrowserContext _ctx;
     private readonly ThemePalette _p;
     private readonly Action _onSettingsChanged;
+    private readonly Action _restartCallback;
     private readonly Action<string> _openTabAction;
     private readonly Point _anchorBottomLeftScreen;
     private readonly System.Windows.Forms.Timer _outsideClickTimer;
-    private readonly System.Windows.Forms.Timer _bwTimer;
     private readonly Panel _host;
     private readonly Panel _advancedPanel;
     private readonly IconButton _advancedToggleBtn;
@@ -57,31 +53,28 @@ public sealed class VpnPrivacyPopup : Form
     private readonly float _sc;
     private bool _advancedExpanded;
     private bool _closing;
-    private bool _suppressOutsideDismiss;
     private bool _comboDropDownOpen;
     private DateTime _lastComboCloseUtc = DateTime.MinValue;
     private bool _syncingUi;
+    private bool _networkRestartNeeded;
+    private DohProvider _lastSelectedProvider = DohProvider.Cloudflare;
 
     private readonly ModernCardPanel _heroCard;
     private readonly Label _heroStatusLbl;
-    private readonly Label _bwLbl;
-    private readonly ModernToggleSwitch _vpnToggle;
-    private readonly Dictionary<string, IconButton> _regionBtns = new(StringComparer.OrdinalIgnoreCase);
-    private readonly IconButton _nextServerBtn;
+    private readonly Label _heroSubLbl;
+    private readonly ModernToggleSwitch _dnsToggle;
+    private readonly Dictionary<DohProvider, IconButton> _dnsBtns = new();
+    private readonly IconButton _applyRestartBtn;
     private readonly IconButton _testIpBtn;
     private readonly Label _ipResultLbl;
 
     // Advanced drawer controls
-    private readonly ModernToggleSwitch _killSwitchToggle;
+    private readonly ModernToggleSwitch _proxyToggle;
     private readonly ComboBox _modeCombo;
-    private readonly ComboBox _freeServerCombo;
-    private readonly ModernButton _scanBtn;
-    private readonly ComboBox _profileCombo;
-    private readonly RoundedTextBox _proxyBox;
-    private readonly ComboBox _dohCombo;
+    private readonly TextBox _proxyBox;
     private readonly Label _tunnelProbeLbl;
 
-    public bool IsComboDropDownGuardActive => _comboDropDownOpen || _suppressOutsideDismiss;
+    public bool IsComboDropDownGuardActive => _comboDropDownOpen;
 
     protected override CreateParams CreateParams
     {
@@ -99,7 +92,7 @@ public sealed class VpnPrivacyPopup : Form
         ThemePalette palette,
         Point anchorBottomLeftScreen,
         Action onSettingsChanged,
-        Action _unusedRestartCallback,
+        Action restartCallback,
         Action<string> openTabAction,
         bool enableOutsideDismiss = true)
     {
@@ -108,14 +101,12 @@ public sealed class VpnPrivacyPopup : Form
         _p = palette;
         _anchorBottomLeftScreen = anchorBottomLeftScreen;
         _onSettingsChanged = onSettingsChanged;
+        _restartCallback = restartCallback;
         _openTabAction = openTabAction;
 
-        // Hydrate from session-wide pre-warmed pool
-        if (_ctx.CachedFreeVpnServers.Count > 0 &&
-            (DateTime.UtcNow - _ctx.CachedFreeVpnServersUtc).TotalMinutes < 6)
-        {
-            _cachedServers = _ctx.CachedFreeVpnServers.ToList();
-        }
+        var s = _ctx.Settings;
+        if (s.DohProvider != DohProvider.Off)
+            _lastSelectedProvider = s.DohProvider;
 
         AutoScaleMode = AutoScaleMode.Dpi;
         AutoScaleDimensions = new SizeF(96F, 96F);
@@ -143,24 +134,23 @@ public sealed class VpnPrivacyPopup : Form
         };
         Controls.Add(_host);
 
-        var s = _ctx.Settings;
         int y = S(12);
 
-        // ── 1. Opera-Style Hero Power Card ────────────────────────────────────────
+        // ── 1. Private DNS (DoH 1.1.1.1) Hero Card ───────────────────────────────
         int heroH = S(82);
         _heroCard = new ModernCardPanel
         {
             Location = new Point(padX, y),
             Size = new Size(innerW, heroH),
             FillColor = _p.ElevatedBg,
-            BorderColor = s.VpnEnabled ? _p.Green : _p.Border
+            BorderColor = s.DohProvider != DohProvider.Off ? _p.Green : _p.Border
         };
 
         int togW = S(54);
         int togH = S(28);
         var heroTitle = new Label
         {
-            Text = "Ücretsiz VPN",
+            Text = "Özel DNS (DoH)",
             Location = new Point(S(14), S(10)),
             Size = new Size(innerW - togW - S(30), S(24)),
             Font = new Font("Segoe UI", 11.5f, FontStyle.Bold),
@@ -179,9 +169,9 @@ public sealed class VpnPrivacyPopup : Form
             UseMnemonic = false
         };
 
-        _bwLbl = new Label
+        _heroSubLbl = new Label
         {
-            Text = "Hız: ↓ 0.0 KB/s   ↑ 0.0 KB/s",
+            Text = "Doğrudan hızlı bağlantı • Proxy/SSL hatası yok",
             Location = new Point(S(14), S(56)),
             Size = new Size(innerW - S(28), S(18)),
             Font = new Font("Segoe UI", 7.75f),
@@ -191,45 +181,52 @@ public sealed class VpnPrivacyPopup : Form
             UseMnemonic = false
         };
 
-        _vpnToggle = new ModernToggleSwitch
+        _dnsToggle = new ModernToggleSwitch
         {
-            Checked = s.VpnEnabled,
+            Checked = s.DohProvider != DohProvider.Off,
             Location = new Point(innerW - togW - S(14), S(18)),
             Size = new Size(togW, togH),
             OnColorStart = _p.Green,
             OnColorEnd = _p.Accent,
             OffTrackColor = _p.Border
         };
+        _dnsToggle.CheckedChanged += (_, _) =>
+        {
+            if (_syncingUi) return;
+            _ctx.Settings.DohProvider = _dnsToggle.Checked ? _lastSelectedProvider : DohProvider.Off;
+            _networkRestartNeeded = true;
+            SaveAndRefresh();
+        };
 
-        _heroCard.Controls.AddRange(new Control[] { heroTitle, _heroStatusLbl, _bwLbl, _vpnToggle });
+        _heroCard.Controls.AddRange(new Control[] { heroTitle, _heroStatusLbl, _heroSubLbl, _dnsToggle });
         _host.Controls.Add(_heroCard);
         y += heroH + S(12);
 
-        // ── 2. 4 Clean Opera-Style Virtual Location Pills ─────────────────────────
-        var locTitle = new Label
+        // ── 2. 4 Fast Private DNS Provider Pills ──────────────────────────────────
+        var dnsTitle = new Label
         {
-            Text = "Sanal Konum",
+            Text = "Şifreli DNS Sağlayıcısı (DNS-over-HTTPS)",
             Location = new Point(padX, y),
             Size = new Size(innerW, S(18)),
             Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
             ForeColor = _p.TextSecondary,
             UseMnemonic = false
         };
-        _host.Controls.Add(locTitle);
+        _host.Controls.Add(dnsTitle);
         y += S(22);
 
         int gridGap = S(8);
         int pillW = (innerW - gridGap) / 2;
         int pillH = S(34);
-        for (int i = 0; i < Regions.Length; i++)
+        for (int i = 0; i < DnsProviders.Length; i++)
         {
-            var reg = Regions[i];
+            var dp = DnsProviders[i];
             int col = i % 2;
             int row = i / 2;
             var btn = new IconButton
             {
-                IconType = VectorIcon.Globe,
-                LabelText = reg.Label,
+                IconType = VectorIcon.Shield,
+                LabelText = dp.Label,
                 Location = new Point(padX + col * (pillW + gridGap), y + row * (pillH + gridGap)),
                 Size = new Size(pillW, pillH),
                 IconSizePx = 13,
@@ -240,24 +237,35 @@ public sealed class VpnPrivacyPopup : Form
                 IconColor = _p.TextPrimary,
                 BorderColor = _p.Border
             };
-            var code = reg.Code;
-            btn.Click += async (_, _) => await SelectRegionQuickAsync(code);
-            _regionBtns[code] = btn;
+            var prov = dp.Provider;
+            btn.Click += (_, _) =>
+            {
+                _lastSelectedProvider = prov;
+                _ctx.Settings.DohProvider = prov;
+                _networkRestartNeeded = true;
+                SaveAndRefresh();
+            };
+            _dnsBtns[prov] = btn;
             _host.Controls.Add(btn);
         }
         y += pillH * 2 + gridGap + S(12);
 
-        // ── 3. Quick 1-Click Server Switch + Exit IP Row ──────────────────────────
+        // ── 3. Apply & IP Check Row ───────────────────────────────────────────────
         int btnGap = S(8);
-        int switchW = S(162);
-        _nextServerBtn = MakeSmallBtn("↻ Hızlı Sunucuya Geç", new Point(padX, y), switchW, S(30), async (_, _) => await RotateOrScanServerAsync());
-        _testIpBtn = MakeSmallBtn("IP Kontrol Et", new Point(padX + switchW + btnGap, y), innerW - switchW - btnGap, S(30), async (_, _) => await RunIpTraceTestAsync());
-        _host.Controls.AddRange(new Control[] { _nextServerBtn, _testIpBtn });
+        int applyW = S(188);
+        _applyRestartBtn = MakeSmallBtn("↻ Uygula & Yeniden Başlat", new Point(padX, y), applyW, S(30), (_, _) =>
+        {
+            _ctx.Storage.SaveSettings(_ctx.Settings);
+            SafeClose();
+            _restartCallback();
+        });
+        _testIpBtn = MakeSmallBtn("Bağlantı & IP Testi", new Point(padX + applyW + btnGap, y), innerW - applyW - btnGap, S(30), async (_, _) => await RunIpTraceTestAsync());
+        _host.Controls.AddRange(new Control[] { _applyRestartBtn, _testIpBtn });
         y += S(34);
 
         _ipResultLbl = new Label
         {
-            Text = "Çıkış IP: Bağlanınca otomatik görünür",
+            Text = "Bağlantı: Doğrudan • DNS: one.one.one.one",
             Location = new Point(padX, y),
             Size = new Size(innerW, S(20)),
             Font = new Font("Segoe UI", 8f),
@@ -269,14 +277,13 @@ public sealed class VpnPrivacyPopup : Form
         _host.Controls.Add(_ipResultLbl);
         y += S(24);
 
-        // ── 4. Collapsible Advanced & Privacy Shield Toggle ───────────────────────
-        _advancedToggleBtn = MakeSmallBtn("⚙ Gelişmiş Ayarlar & Gizlilik Kalkanı ▾", new Point(padX, y), innerW, S(30), (_, _) => ToggleAdvancedDrawer());
+        // ── 4. Collapsible Advanced Proxy & Privacy Shield Drawer ─────────────────
+        _advancedToggleBtn = MakeSmallBtn("⚙ Gelişmiş Proxy (WARP / Tor) & Gizlilik ▾", new Point(padX, y), innerW, S(30), (_, _) => ToggleAdvancedDrawer());
         _host.Controls.Add(_advancedToggleBtn);
         y += S(38);
 
         _compactHeight = y + S(4);
 
-        // ── 5. Advanced & Privacy Shield Drawer (Collapsed by default) ────────────
         _advancedPanel = new Panel
         {
             Location = new Point(0, y),
@@ -287,15 +294,18 @@ public sealed class VpnPrivacyPopup : Form
         int ay = S(4);
         ay = AddDivider(_advancedPanel, ay, padX, innerW, S);
 
-        // Kill Switch
-        (_killSwitchToggle, ay) = AddToggleRow(_advancedPanel, "Kill Switch (VPN koparsa trafiği kes)", s.VpnKillSwitch, ay, padX, innerW, S, v =>
+        // Optional Proxy / WARP / Tor Toggle
+        (_proxyToggle, ay) = AddToggleRow(_advancedPanel, "Özel Proxy / WARP / Tor Tüneli (İsteğe bağlı)", s.VpnEnabled, ay, padX, innerW, S, v =>
         {
-            _ctx.Settings.VpnKillSwitch = v;
-            ApplyLiveAndNotify();
+            _ctx.Settings.VpnEnabled = v;
+            if (v && Array.IndexOf(AdvancedModes, _ctx.Settings.ProxyMode) < 0)
+                _ctx.Settings.ProxyMode = ProxyMode.CloudflareWarp;
+            if (v) _ctx.EnsureVpnRouterStarted();
+            _networkRestartNeeded = true;
+            SaveAndRefresh();
         });
         ay += S(2);
 
-        // Tunnel Mode
         int modeLblW = S(96);
         _advancedPanel.Controls.Add(new Label
         {
@@ -306,37 +316,48 @@ public sealed class VpnPrivacyPopup : Form
             ForeColor = _p.TextSecondary,
             UseMnemonic = false
         });
-        int curModeIdx = Math.Max(0, Array.IndexOf(ModeOrder, s.ProxyMode));
+        int curModeIdx = Math.Max(0, Array.IndexOf(AdvancedModes, s.ProxyMode));
         _modeCombo = MakeCombo(new Point(padX + modeLblW, ay + S(1)), innerW - modeLblW, new[]
         {
-            "Ücretsiz VPN (Otomatik)",
-            "Cloudflare WARP (:40000)",
-            "Tor Ağı (:9050)",
-            "Özel Proxy / VPN Profili"
+            "Cloudflare WARP (127.0.0.1:40000)",
+            "Tor Ağı (127.0.0.1:9050)",
+            "Özel Proxy (SOCKS5 / HTTPS)"
         }, curModeIdx);
-        _advancedPanel.Controls.Add(_modeCombo);
-        ay += S(32);
-
-        // Verified server dropdown + Scan
-        _scanBtn = new ModernButton
+        _modeCombo.SelectedIndexChanged += (_, _) =>
         {
-            Text = "Sunucu Bul",
-            Primary = true,
-            Height = S(27)
+            if (_syncingUi || _modeCombo.SelectedIndex < 0) return;
+            _ctx.Settings.ProxyMode = AdvancedModes[_modeCombo.SelectedIndex];
+            _networkRestartNeeded = true;
+            SaveAndRefresh();
+            _ = ProbeLocalTunnelAsync();
         };
-        _scanBtn.ApplyTheme(_p);
-        _scanBtn.FitWidthToText(96, 18);
-        _scanBtn.Location = new Point(padX + innerW - _scanBtn.Width, ay);
+        _advancedPanel.Controls.Add(_modeCombo);
+        ay += S(30);
 
-        _freeServerCombo = MakeCombo(new Point(padX, ay + S(1)), innerW - _scanBtn.Width - S(8), Array.Empty<string>(), 0);
-        PopulateFreeServerCombo();
-        _advancedPanel.Controls.AddRange(new Control[] { _freeServerCombo, _scanBtn });
+        _proxyBox = new TextBox
+        {
+            Location = new Point(padX, ay),
+            Size = new Size(innerW, S(26)),
+            BackColor = _p.ElevatedBg,
+            ForeColor = _p.TextPrimary,
+            BorderStyle = BorderStyle.FixedSingle,
+            Font = new Font("Segoe UI", 8.5f),
+            PlaceholderText = "socks5://127.0.0.1:1080 veya http://host:port",
+            Text = s.CustomProxy
+        };
+        _proxyBox.Leave += (_, _) =>
+        {
+            if (_syncingUi) return;
+            _ctx.Settings.CustomProxy = _proxyBox.Text.Trim();
+            _networkRestartNeeded = true;
+            SaveAndRefresh();
+        };
+        _advancedPanel.Controls.Add(_proxyBox);
         ay += S(32);
 
-        // Local WARP/Tor probe
         _tunnelProbeLbl = new Label
         {
-            Text = "Yerel tüneller kontrol ediliyor…",
+            Text = "WARP / Tor: İsteğe bağlı yerel istemci gerekir",
             Location = new Point(padX, ay),
             Size = new Size(innerW, S(18)),
             Font = new Font("Segoe UI", 7.75f),
@@ -346,678 +367,60 @@ public sealed class VpnPrivacyPopup : Form
         _advancedPanel.Controls.Add(_tunnelProbeLbl);
         ay += S(22);
 
-        // Custom VPN Profiles
-        int btnDelW = S(42);
-        int btnAddW = S(58);
-        int profComboW = innerW - btnAddW - btnDelW - S(10);
-        _profileCombo = MakeCombo(new Point(padX, ay + S(1)), profComboW, Array.Empty<string>(), 0);
-        var addProfBtn = MakeSmallBtn("+ Ekle", new Point(padX + profComboW + S(5), ay), btnAddW, S(26), (_, _) => AddVpnProfileInline());
-        var delProfBtn = MakeSmallBtn("Sil", new Point(padX + profComboW + btnAddW + S(10), ay), btnDelW, S(26), (_, _) => DeleteActiveVpnProfile());
-        _advancedPanel.Controls.AddRange(new Control[] { _profileCombo, addProfBtn, delProfBtn });
-        ay += S(31);
-
-        _proxyBox = new RoundedTextBox
-        {
-            Location = new Point(padX, ay),
-            Size = new Size(innerW, S(28)),
-            Text = s.CustomProxy,
-            PlaceholderText = "Özel proxy: socks5://127.0.0.1:1080 veya http://host:port"
-        };
-        _proxyBox.ApplyTheme(_p);
-        _proxyBox.Inner.KeyDown += (_, e) =>
-        {
-            if (e.KeyCode == Keys.Enter)
-            {
-                e.SuppressKeyPress = true;
-                _ctx.Settings.CustomProxy = _proxyBox.Text.Trim();
-                if (!string.IsNullOrEmpty(_ctx.Settings.CustomProxy))
-                {
-                    _ctx.Settings.ProxyMode = ProxyMode.Custom;
-                    _ctx.Settings.VpnEnabled = true;
-                }
-                SyncControlsFromSettings();
-                ApplyLiveAndNotify();
-            }
-        };
-        _advancedPanel.Controls.Add(_proxyBox);
-        ay += S(34);
-        PopulateProfilesCombo();
-
-        // Quick 1-click Profile Sources
-        int resGap = S(6);
-        int resW = (innerW - resGap * 2) / 3;
-        var warpLinkBtn = MakeSmallBtn("WARP İndir", new Point(padX, ay), resW, S(25), (_, _) => OpenUrlExternalSafe("https://one.one.one.one/"));
-        var torLinkBtn = MakeSmallBtn("Tor İndir", new Point(padX + resW + resGap, ay), resW, S(25), (_, _) => OpenUrlExternalSafe("https://www.torproject.org/download/"));
-        var extVpnBtn = MakeSmallBtn("VPN Eklentisi", new Point(padX + (resW + resGap) * 2, ay), innerW - (resW + resGap) * 2, S(25), (_, _) => OpenUrlExternalSafe("https://chromewebstore.google.com/search/vpn"));
-        _advancedPanel.Controls.AddRange(new Control[] { warpLinkBtn, torLinkBtn, extVpnBtn });
-        ay += S(30);
-
         ay = AddDivider(_advancedPanel, ay, padX, innerW, S);
 
-        // Privacy Shields
-        ay = AddSectionTitle(_advancedPanel, "Anlık Gizlilik Kalkanları", ay, padX, innerW, S);
+        // Privacy Shield Toggles
         (_, ay) = AddToggleRow(_advancedPanel, "Reklam & İzleyici Engelleyici", s.AdBlockEnabled, ay, padX, innerW, S, v =>
         {
             _ctx.Settings.AdBlockEnabled = v;
-            _ctx.Storage.SaveSettings(_ctx.Settings);
-            _onSettingsChanged();
+            SaveAndRefresh();
         });
-        (_, ay) = AddToggleRow(_advancedPanel, "Otomatik Çerez Penceresi Engelleyici", s.AutoHideCookieBanners, ay, padX, innerW, S, v =>
+        (_, ay) = AddToggleRow(_advancedPanel, "Otomatik Çerez Uyarılarını Gizle", s.AutoHideCookieBanners, ay, padX, innerW, S, v =>
         {
             _ctx.Settings.AutoHideCookieBanners = v;
-            _ctx.Storage.SaveSettings(_ctx.Settings);
+            SaveAndRefresh();
         });
-        (_, ay) = AddToggleRow(_advancedPanel, "HTTPS-Only (Otomatik HTTPS)", s.HttpsOnlyMode, ay, padX, innerW, S, v =>
+        (_, ay) = AddToggleRow(_advancedPanel, "HTTPS-Only (Güvenli Bağlantı)", s.HttpsOnlyMode, ay, padX, innerW, S, v =>
         {
             _ctx.Settings.HttpsOnlyMode = v;
-            _ctx.Storage.SaveSettings(_ctx.Settings);
+            SaveAndRefresh();
         });
-        (_, ay) = AddToggleRow(_advancedPanel, "URL İzleme Temizleyici (utm / fbclid)", s.StripTrackingParams, ay, padX, innerW, S, v =>
-        {
-            _ctx.Settings.StripTrackingParams = v;
-            _ctx.Storage.SaveSettings(_ctx.Settings);
-        });
-        (_, ay) = AddToggleRow(_advancedPanel, "WebRTC Yerel IP Sızıntı Koruması*", s.WebRtcLeakProtection, ay, padX, innerW, S, v =>
+        (_, ay) = AddToggleRow(_advancedPanel, "WebRTC IP Sızıntı Koruması", s.WebRtcLeakProtection, ay, padX, innerW, S, v =>
         {
             _ctx.Settings.WebRtcLeakProtection = v;
-            _ctx.Storage.SaveSettings(_ctx.Settings);
+            _networkRestartNeeded = true;
+            SaveAndRefresh();
         });
-        (_, ay) = AddToggleRow(_advancedPanel, "Parmak İzi + GPC / DNT Başlıkları", s.FingerprintProtection, ay, padX, innerW, S, v =>
+        (_, ay) = AddToggleRow(_advancedPanel, "Parmak İzi (Fingerprint) Koruması", s.FingerprintProtection, ay, padX, innerW, S, v =>
         {
             _ctx.Settings.FingerprintProtection = v;
-            _ctx.Settings.SendGpcAndDnt = v;
-            _ctx.Storage.SaveSettings(_ctx.Settings);
+            SaveAndRefresh();
         });
 
-        int dohLblW = S(124);
-        _advancedPanel.Controls.Add(new Label
-        {
-            Text = "DNS-over-HTTPS*:",
-            Location = new Point(padX, ay + S(4)),
-            Size = new Size(dohLblW, S(22)),
-            Font = new Font("Segoe UI", 8.25f, FontStyle.Bold),
-            ForeColor = _p.TextSecondary,
-            UseMnemonic = false
-        });
-        _dohCombo = MakeCombo(new Point(padX + dohLblW, ay + S(1)), innerW - dohLblW, new[]
-        {
-            "Kapalı (Sistem DNS)",
-            "Cloudflare (1.1.1.1)",
-            "Quad9 Güvenli (9.9.9.9)",
-            "AdGuard DNS (Reklamsız)"
-        }, (int)s.DohProvider);
-        _dohCombo.SelectedIndexChanged += (_, _) =>
-        {
-            if (_syncingUi) return;
-            _ctx.Settings.DohProvider = (DohProvider)Math.Clamp(_dohCombo.SelectedIndex, 0, 3);
-            _ctx.Storage.SaveSettings(_ctx.Settings);
-            _onSettingsChanged();
-        };
-        _advancedPanel.Controls.Add(_dohCombo);
-        ay += S(34);
-
-        _advancedPanel.Height = ay + S(4);
+        _advancedPanel.Height = ay + S(8);
         _host.Controls.Add(_advancedPanel);
         _expandedHeight = _compactHeight + _advancedPanel.Height;
 
-        WireInteractiveEvents();
-        UpdateRegionPillsUi();
-        UpdateHeroCardUi();
-        ApplyPopupSizeAndPosition();
+        Size = new Size(_popupW, _compactHeight);
+        PositionOnScreen();
+        RefreshUiState();
 
-        Paint += (_, e) =>
+        KeyDown += (_, e) =>
         {
-            using var pen = new Pen(_p.Border, 1.2f);
-            e.Graphics.DrawRectangle(pen, 0, 0, Width - 1, Height - 1);
+            if (e.KeyCode == Keys.Escape) SafeClose();
         };
 
-        _bwTimer = new System.Windows.Forms.Timer { Interval = 1000 };
-        _bwTimer.Tick += (_, _) => UpdateBandwidthLabel();
-
-        _outsideClickTimer = new System.Windows.Forms.Timer { Interval = 80 };
+        _outsideClickTimer = new System.Windows.Forms.Timer { Interval = 90 };
+        _outsideClickTimer.Tick += (_, _) =>
+        {
+            if (_closing || IsDisposed || !Visible || IsComboDropDownGuardActive) return;
+            if ((DateTime.UtcNow - _lastComboCloseUtc).TotalMilliseconds < 350) return;
+            bool mouseDown = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0 || (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0;
+            if (mouseDown && !Bounds.Contains(Cursor.Position))
+                SafeClose();
+        };
         if (enableOutsideDismiss)
-        {
-            Deactivate += (_, _) =>
-            {
-                if (!ShouldIgnoreOutsideDismiss())
-                    SafeClose();
-            };
-            _outsideClickTimer.Tick += (_, _) =>
-            {
-                if (ShouldIgnoreOutsideDismiss() || _closing || IsDisposed || !Visible) return;
-                bool lDown = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
-                bool rDown = (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0;
-                if ((lDown || rDown) && !Bounds.Contains(Cursor.Position))
-                    SafeClose();
-            };
-            Shown += async (_, _) =>
-            {
-                _outsideClickTimer.Start();
-                _bwTimer.Start();
-                await ProbeLocalTunnelsAsync();
-                if (_ctx.Settings.VpnEnabled && !IsDisposed)
-                    _ = RunIpTraceTestAsync(silent: true);
-            };
-        }
-    }
-
-    private void ToggleAdvancedDrawer()
-    {
-        _advancedExpanded = !_advancedExpanded;
-        _advancedPanel.Visible = _advancedExpanded;
-        _advancedToggleBtn.LabelText = _advancedExpanded
-            ? "⚙ Gelişmiş Ayarlar & Gizlilik Kalkanı ▴"
-            : "⚙ Gelişmiş Ayarlar & Gizlilik Kalkanı ▾";
-        _advancedToggleBtn.Invalidate();
-        ApplyPopupSizeAndPosition();
-    }
-
-    private void ApplyPopupSizeAndPosition()
-    {
-        int desiredH = _advancedExpanded ? _expandedHeight : _compactHeight;
-        var wa = Screen.FromPoint(_anchorBottomLeftScreen).WorkingArea;
-        int maxH = Math.Max(320, wa.Height - 28);
-        bool needsScroll = desiredH > maxH;
-        _host.AutoScroll = needsScroll;
-        int finalH = Math.Min(desiredH, maxH);
-        int finalW = _popupW + (needsScroll ? SystemInformation.VerticalScrollBarWidth : 0);
-
-        int posX = Math.Clamp(_anchorBottomLeftScreen.X, wa.Left + 8, wa.Right - finalW - 8);
-        int posY = _anchorBottomLeftScreen.Y + finalH <= wa.Bottom - 6
-            ? _anchorBottomLeftScreen.Y
-            : Math.Max(wa.Top + 6, wa.Bottom - finalH - 8);
-
-        Size = new Size(finalW, finalH);
-        Location = new Point(posX, posY);
-        Invalidate();
-    }
-
-    private void UpdateRegionPillsUi()
-    {
-        var active = string.IsNullOrWhiteSpace(_ctx.Settings.VpnPreferredRegion)
-            ? "ALL"
-            : _ctx.Settings.VpnPreferredRegion;
-        foreach (var (code, btn) in _regionBtns)
-        {
-            bool sel = code.Equals(active, StringComparison.OrdinalIgnoreCase);
-            btn.NormalBg = sel ? Color.FromArgb(40, _p.Accent) : _p.ElevatedBg;
-            btn.BorderColor = sel ? _p.Accent : _p.Border;
-            btn.IconColor = sel ? _p.Accent : _p.TextPrimary;
-            btn.Invalidate();
-        }
-    }
-
-    private async Task SelectRegionQuickAsync(string regionCode)
-    {
-        if (IsDisposed) return;
-        _ctx.Settings.VpnPreferredRegion = regionCode;
-        _ctx.Settings.ProxyMode = ProxyMode.FreeCommunity;
-        _ctx.Storage.SaveSettings(_ctx.Settings);
-        UpdateRegionPillsUi();
-
-        // Instant connect if pre-warmed pool already has a fresh relay matching this region
-        bool cacheFresh = _cachedServers.Count > 0 &&
-                          (DateTime.UtcNow - _ctx.CachedFreeVpnServersUtc).TotalMinutes < 5;
-        if (cacheFresh)
-        {
-            var match = _cachedServers.FirstOrDefault(s => ProxyService.MatchesRegion(s.CountryCode, regionCode));
-            if (match is not null)
-            {
-                SelectFreeServer(match, activateVpn: true);
-                _ = RunIpTraceTestAsync(silent: true);
-                return;
-            }
-        }
-
-        _ctx.Settings.VpnEnabled = true;
-        SyncControlsFromSettings();
-        await ScanFreeServersAsync(autoConnectFirst: true);
-    }
-
-    private async Task RotateOrScanServerAsync()
-    {
-        if (IsDisposed) return;
-        bool cacheFresh = _cachedServers.Count > 1 &&
-                          (DateTime.UtcNow - _ctx.CachedFreeVpnServersUtc).TotalMinutes < 5;
-        if (cacheFresh)
-        {
-            int curIdx = _cachedServers.FindIndex(s =>
-                s.ProxyUrl.Equals(_ctx.Settings.ActiveFreeServerUrl, StringComparison.OrdinalIgnoreCase));
-            var next = _cachedServers[(curIdx + 1) % _cachedServers.Count];
-            SelectFreeServer(next, activateVpn: true);
-            _ = RunIpTraceTestAsync(silent: true);
-            return;
-        }
-
-        await ScanFreeServersAsync(autoConnectFirst: true);
-    }
-
-    private void UpdateBandwidthLabel()
-    {
-        if (IsDisposed) return;
-        var bw = _ctx.VpnRouter.SampleBandwidth();
-        string totalStr = FormatBytes(bw.TotalDown + bw.TotalUp);
-        _bwLbl.Text = $"Hız: ↓ {bw.DownKBps:0.0} KB/s   ↑ {bw.UpKBps:0.0} KB/s   •   {totalStr}";
-    }
-
-    private static string FormatBytes(long bytes)
-    {
-        if (bytes < 1024) return $"{bytes} B";
-        if (bytes < 1024 * 1024) return $"{bytes / 1024.0:0.0} KB";
-        return $"{bytes / (1024.0 * 1024.0):0.0} MB";
-    }
-
-    private bool ShouldIgnoreOutsideDismiss() =>
-        _suppressOutsideDismiss || _comboDropDownOpen || (DateTime.UtcNow - _lastComboCloseUtc).TotalMilliseconds < 240;
-
-    private void WireInteractiveEvents()
-    {
-        _vpnToggle.CheckedChanged += async (_, _) =>
-        {
-            if (_syncingUi) return;
-            bool enable = _vpnToggle.Checked;
-            _ctx.Settings.VpnEnabled = enable;
-
-            if (enable)
-            {
-                if (_ctx.Settings.ProxyMode is ProxyMode.Direct or ProxyMode.System)
-                {
-                    bool warpOpen = ProxyService.IsPortOpenFast("127.0.0.1", 40000, 120);
-                    _ctx.Settings.ProxyMode = warpOpen ? ProxyMode.CloudflareWarp : ProxyMode.FreeCommunity;
-                    SyncControlsFromSettings();
-                }
-
-                if (_ctx.Settings.ProxyMode == ProxyMode.CloudflareWarp &&
-                    !await ProxyService.CheckLocalPortAsync("127.0.0.1", 40000, 250))
-                {
-                    if (IsDisposed) return;
-                    // Fall back smoothly to FreeCommunity if user just wants 1-click VPN
-                    _ctx.Settings.ProxyMode = ProxyMode.FreeCommunity;
-                    SyncControlsFromSettings();
-                }
-
-                if (_ctx.Settings.ProxyMode == ProxyMode.Tor &&
-                    !await ProxyService.CheckLocalPortAsync("127.0.0.1", 9050, 250) &&
-                    !await ProxyService.CheckLocalPortAsync("127.0.0.1", 9150, 250))
-                {
-                    if (IsDisposed) return;
-                    _ctx.Settings.VpnEnabled = false;
-                    SyncControlsFromSettings();
-                    _heroStatusLbl.ForeColor = _p.Red;
-                    _heroStatusLbl.Text = "Tor (:9050) çalışmıyor — önce Tor'u açın veya Ücretsiz VPN seçin";
-                    ApplyLiveAndNotify();
-                    return;
-                }
-
-                if (_ctx.Settings.ProxyMode == ProxyMode.FreeCommunity)
-                {
-                    // Instant connect from pre-warmed pool (0-wait Opera VPN feel!)
-                    bool cacheFresh = _cachedServers.Count > 0 &&
-                                      (DateTime.UtcNow - _ctx.CachedFreeVpnServersUtc).TotalMinutes < 5;
-                    if (cacheFresh)
-                    {
-                        var preferred = _cachedServers.FirstOrDefault(x =>
-                            ProxyService.MatchesRegion(x.CountryCode, _ctx.Settings.VpnPreferredRegion)) ?? _cachedServers[0];
-                        SelectFreeServer(preferred, activateVpn: true);
-                        _ = RunIpTraceTestAsync(silent: true);
-                        return;
-                    }
-
-                    var curUrl = _ctx.Settings.ActiveFreeServerUrl;
-                    if (!string.IsNullOrWhiteSpace(curUrl))
-                    {
-                        _heroStatusLbl.ForeColor = _p.Accent;
-                        _heroStatusLbl.Text = "Bağlanıyor…";
-                        bool alive = await ProxyService.VerifyRelayMultiSiteAsync(curUrl, 2800);
-                        if (IsDisposed) return;
-                        if (alive && _ctx.VpnRouter.HasFailoverRoutes)
-                        {
-                            ApplyLiveAndNotify();
-                            _ = RunIpTraceTestAsync(silent: true);
-                            return;
-                        }
-                    }
-
-                    await ScanFreeServersAsync(autoConnectFirst: true);
-                    return;
-                }
-            }
-            else
-            {
-                _ipResultLbl.ForeColor = _p.TextMuted;
-                _ipResultLbl.Text = "Çıkış IP: VPN kapalı (Doğrudan bağlantı)";
-            }
-
-            ApplyLiveAndNotify();
-            if (enable)
-                _ = RunIpTraceTestAsync(silent: true);
-        };
-
-        _modeCombo.SelectedIndexChanged += async (_, _) =>
-        {
-            if (_syncingUi) return;
-            int idx = Math.Clamp(_modeCombo.SelectedIndex, 0, ModeOrder.Length - 1);
-            var chosen = ModeOrder[idx];
-            _ctx.Settings.ProxyMode = chosen;
-
-            if (chosen == ProxyMode.FreeCommunity)
-            {
-                bool cacheFresh = _cachedServers.Count > 0 &&
-                                  (DateTime.UtcNow - _ctx.CachedFreeVpnServersUtc).TotalMinutes < 5;
-                if (cacheFresh)
-                {
-                    SelectFreeServer(_cachedServers[0], activateVpn: true);
-                    return;
-                }
-                _ctx.Settings.VpnEnabled = true;
-                SyncControlsFromSettings();
-                await ScanFreeServersAsync(autoConnectFirst: true);
-                return;
-            }
-            else if (chosen == ProxyMode.CloudflareWarp)
-            {
-                bool ok = await ProxyService.CheckLocalPortAsync("127.0.0.1", 40000, 250);
-                if (IsDisposed) return;
-                _ctx.Settings.VpnEnabled = ok;
-                SyncControlsFromSettings();
-                ApplyLiveAndNotify();
-                if (!ok)
-                {
-                    _heroStatusLbl.ForeColor = _p.Red;
-                    _heroStatusLbl.Text = "WARP (:40000) çalışmıyor — önce WARP'ı açın";
-                }
-                return;
-            }
-            else if (chosen == ProxyMode.Tor)
-            {
-                bool ok = await ProxyService.CheckLocalPortAsync("127.0.0.1", 9050, 250) ||
-                          await ProxyService.CheckLocalPortAsync("127.0.0.1", 9150, 250);
-                if (IsDisposed) return;
-                _ctx.Settings.VpnEnabled = ok;
-                SyncControlsFromSettings();
-                ApplyLiveAndNotify();
-                if (!ok)
-                {
-                    _heroStatusLbl.ForeColor = _p.Red;
-                    _heroStatusLbl.Text = "Tor (:9050) çalışmıyor — önce Tor'u açın";
-                }
-                return;
-            }
-            else if (chosen == ProxyMode.Custom && !string.IsNullOrWhiteSpace(_proxyBox.Text))
-            {
-                _ctx.Settings.VpnEnabled = true;
-            }
-
-            SyncControlsFromSettings();
-            ApplyLiveAndNotify();
-        };
-
-        _freeServerCombo.SelectedIndexChanged += (_, _) =>
-        {
-            if (_syncingUi) return;
-            int idx = _freeServerCombo.SelectedIndex;
-            if (idx > 0 && idx - 1 < _cachedServers.Count)
-            {
-                SelectFreeServer(_cachedServers[idx - 1], activateVpn: true);
-                _ = RunIpTraceTestAsync(silent: true);
-            }
-        };
-
-        _scanBtn.Click += async (_, _) => await ScanFreeServersAsync(autoConnectFirst: true);
-
-        _profileCombo.SelectedIndexChanged += (_, _) =>
-        {
-            if (_syncingUi) return;
-            int idx = _profileCombo.SelectedIndex;
-            if (idx <= 0)
-            {
-                _ctx.Settings.ActiveVpnProfileId = string.Empty;
-            }
-            else if (idx - 1 < _ctx.Settings.VpnProfiles.Count)
-            {
-                var p = _ctx.Settings.VpnProfiles[idx - 1];
-                _ctx.Settings.ActiveVpnProfileId = p.Id;
-                _ctx.Settings.CustomProxy = p.ProxyUrl;
-                _ctx.Settings.ProxyMode = ProxyMode.Custom;
-                _ctx.Settings.VpnEnabled = true;
-                SyncControlsFromSettings();
-                ApplyLiveAndNotify();
-            }
-        };
-    }
-
-    private void SelectFreeServer(FreeVpnServer srv, bool activateVpn)
-    {
-        if (_cachedServers.Count > 0)
-            _ctx.VpnRouter.SetFreeFailoverPool(_cachedServers);
-
-        _ctx.Settings.ActiveFreeServerUrl = srv.ProxyUrl;
-        _ctx.Settings.ActiveFreeServerLabel = srv.DisplayText;
-        _ctx.Settings.ActiveFreeServerCountry = srv.CountryCode;
-        _ctx.Settings.ProxyMode = ProxyMode.FreeCommunity;
-        if (activateVpn)
-            _ctx.Settings.VpnEnabled = true;
-
-        if (!string.IsNullOrWhiteSpace(srv.ExitIp))
-        {
-            _ipResultLbl.ForeColor = _p.Green;
-            _ipResultLbl.Text = $"Çıkış IP: {srv.ExitIp} ({srv.CountryName})";
-        }
-
-        SyncControlsFromSettings();
-        ApplyLiveAndNotify();
-    }
-
-    private async Task ScanFreeServersAsync(bool autoConnectFirst)
-    {
-        if (IsDisposed) return;
-        _scanBtn.Enabled = false;
-        _nextServerBtn.Enabled = false;
-        _scanBtn.Text = "Taranıyor…";
-        _heroStatusLbl.ForeColor = _p.Accent;
-        _heroStatusLbl.Text = "En hızlı ücretsiz sunucular bulunuyor…";
-
-        try
-        {
-            var found = await ProxyService.DiscoverVerifiedFreeRelaysAsync(8, _ctx.Settings.VpnPreferredRegion);
-            if (IsDisposed) return;
-
-            if (found.Count > 0)
-            {
-                _cachedServers = found;
-                _ctx.CachedFreeVpnServers = found;
-                _ctx.CachedFreeVpnServersUtc = DateTime.UtcNow;
-                _ctx.VpnRouter.SetFreeFailoverPool(found);
-                PopulateFreeServerCombo();
-                if (autoConnectFirst)
-                    SelectFreeServer(found[0], activateVpn: true);
-                else
-                    UpdateHeroCardUi();
-            }
-            else
-            {
-                if (autoConnectFirst && !_ctx.Settings.VpnKillSwitch)
-                {
-                    _ctx.Settings.VpnEnabled = false;
-                    SyncControlsFromSettings();
-                    ApplyLiveAndNotify();
-                }
-                _heroStatusLbl.ForeColor = _p.Red;
-                _heroStatusLbl.Text = "Şu an uygun sunucu bulunamadı — tekrar deneyin";
-            }
-        }
-        finally
-        {
-            if (!IsDisposed)
-            {
-                _scanBtn.Enabled = true;
-                _nextServerBtn.Enabled = true;
-                _scanBtn.Text = "Sunucu Bul";
-            }
-        }
-    }
-
-    private void ApplyLiveAndNotify()
-    {
-        _ctx.VpnRouter.ApplySettings(_ctx.Settings);
-        _ctx.Storage.SaveSettings(_ctx.Settings);
-        UpdateHeroCardUi();
-        _onSettingsChanged();
-    }
-
-    private void SyncControlsFromSettings()
-    {
-        _syncingUi = true;
-        try
-        {
-            var s = _ctx.Settings;
-            _vpnToggle.Checked = s.VpnEnabled;
-            _killSwitchToggle.Checked = s.VpnKillSwitch;
-            int modeIdx = Array.IndexOf(ModeOrder, s.ProxyMode);
-            if (modeIdx >= 0 && modeIdx < _modeCombo.Items.Count)
-                _modeCombo.SelectedIndex = modeIdx;
-            if (_proxyBox.Text != s.CustomProxy)
-                _proxyBox.Text = s.CustomProxy;
-            PopulateFreeServerCombo();
-            UpdateRegionPillsUi();
-            UpdateHeroCardUi();
-        }
-        finally
-        {
-            _syncingUi = false;
-        }
-    }
-
-    private void UpdateHeroCardUi()
-    {
-        var s = _ctx.Settings;
-        _heroCard.BorderColor = _ctx.VpnRouter.IsKillSwitchBlocking
-            ? _p.Red
-            : (s.VpnEnabled ? _p.Green : _p.Border);
-        _heroCard.Invalidate();
-
-        if (!s.VpnEnabled)
-        {
-            _heroStatusLbl.ForeColor = _p.TextMuted;
-            _heroStatusLbl.Text = "Kapalı • Tek tıkla ücretsiz bağlan";
-            return;
-        }
-
-        if (_ctx.VpnRouter.IsKillSwitchBlocking)
-        {
-            _heroStatusLbl.ForeColor = _p.Red;
-            _heroStatusLbl.Text = "Kill Switch Aktif • Trafik korunuyor";
-            return;
-        }
-
-        _heroStatusLbl.ForeColor = _p.Green;
-        _heroStatusLbl.Text = s.ProxyMode switch
-        {
-            ProxyMode.FreeCommunity when !string.IsNullOrEmpty(s.ActiveFreeServerLabel)
-                => $"BAĞLI • {s.ActiveFreeServerLabel}",
-            ProxyMode.FreeCommunity => "BAĞLI • Sunucu hazırlanıyor…",
-            ProxyMode.CloudflareWarp => "BAĞLI • Cloudflare WARP (Sınırsız)",
-            ProxyMode.Tor => "BAĞLI • Tor Ağı (:9050)",
-            ProxyMode.Custom => $"BAĞLI • {ProxyService.GetActiveVpnProfile(s)?.Name ?? (string.IsNullOrEmpty(s.CustomProxy) ? "Özel Profil" : s.CustomProxy)}",
-            _ => "BAĞLI"
-        };
-    }
-
-    private async Task RunIpTraceTestAsync(bool silent = false)
-    {
-        _ctx.VpnRouter.ApplySettings(_ctx.Settings);
-        if (!silent)
-        {
-            _ipResultLbl.Text = "Çıkış IP kontrol ediliyor…";
-            _ipResultLbl.ForeColor = _p.Accent;
-        }
-        var res = await ProxyService.FetchTraceAsync(_ctx.Settings, _ctx.VpnRouter.ListenPort);
-        if (IsDisposed) return;
-        if (res.Success)
-        {
-            _ipResultLbl.ForeColor = _p.Green;
-            _ipResultLbl.Text = $"Çıkış IP: {res.Ip} ({ProxyService.MapCountryNameTr(res.Location)}) • {res.TunnelLabel}";
-        }
-        else if (!silent)
-        {
-            _ipResultLbl.ForeColor = _p.Red;
-            _ipResultLbl.Text = "Tünel yanıt vermedi — 'Hızlı Sunucuya Geç' deneyin";
-        }
-    }
-
-    private void OpenUrlExternalSafe(string url)
-    {
-        SafeClose();
-        if (_ownerForm is { IsDisposed: false, IsHandleCreated: true })
-            _ownerForm.BeginInvoke(() => _openTabAction(url));
-        else
-            _openTabAction(url);
-    }
-
-    private void PopulateFreeServerCombo()
-    {
-        bool prev = _syncingUi;
-        _syncingUi = true;
-        try
-        {
-            _freeServerCombo.Items.Clear();
-            if (_cachedServers.Count == 0)
-            {
-                _freeServerCombo.Items.Add(string.IsNullOrEmpty(_ctx.Settings.ActiveFreeServerLabel)
-                    ? "— 'Sunucu Bul' ile canlı sunucu tara —"
-                    : $"Kayıtlı: {_ctx.Settings.ActiveFreeServerLabel}");
-                _freeServerCombo.SelectedIndex = 0;
-                return;
-            }
-
-            _freeServerCombo.Items.Add($"— Hazır {_cachedServers.Count} Hızlı Sunucu —");
-            int sel = 0;
-            for (int i = 0; i < _cachedServers.Count; i++)
-            {
-                var srv = _cachedServers[i];
-                _freeServerCombo.Items.Add(srv.DisplayText);
-                if (srv.ProxyUrl.Equals(_ctx.Settings.ActiveFreeServerUrl, StringComparison.OrdinalIgnoreCase))
-                    sel = i + 1;
-            }
-            _freeServerCombo.SelectedIndex = sel;
-        }
-        finally
-        {
-            _syncingUi = prev;
-        }
-    }
-
-    public void PopulatePreviewSample()
-    {
-        _cachedServers = new List<FreeVpnServer>
-        {
-            new("socks5://de.example:1080", "socks5", "DE", "Almanya", 84, "198.51.100.10"),
-            new("socks5://nl.example:1080", "socks5", "NL", "Hollanda", 96, "198.51.100.11"),
-            new("http://us.example:8080", "http", "US", "ABD", 142, "198.51.100.12")
-        };
-        _syncingUi = true;
-        _vpnToggle.Checked = true;
-        _modeCombo.SelectedIndex = 0;
-        PopulateFreeServerCombo();
-        _freeServerCombo.SelectedIndex = 1;
-        _heroCard.BorderColor = _p.Green;
-        _heroStatusLbl.ForeColor = _p.Green;
-        _heroStatusLbl.Text = "BAĞLI • DE — Almanya (84 ms) • SOCKS5";
-        _bwLbl.Text = "Hız: ↓ 412.5 KB/s   ↑ 38.2 KB/s   •   14.8 MB";
-        _tunnelProbeLbl.Text = "WARP: Açık (:40000)   •   Tor: Kapalı";
-        _tunnelProbeLbl.ForeColor = _p.Green;
-        _ipResultLbl.Text = "Çıkış IP: 198.51.100.10 (Almanya) • Ücretsiz VPN (DE)";
-        _ipResultLbl.ForeColor = _p.Green;
-        UpdateRegionPillsUi();
-        _syncingUi = false;
-    }
-
-    public void SimulateVpnToggleForTest(bool enabled)
-    {
-        _vpnToggle.Checked = enabled;
-        _ctx.Settings.VpnEnabled = enabled;
-        _ctx.VpnRouter.ApplySettings(_ctx.Settings);
-        UpdateHeroCardUi();
+            _outsideClickTimer.Start();
     }
 
     protected override void OnHandleCreated(EventArgs e)
@@ -1025,190 +428,175 @@ public sealed class VpnPrivacyPopup : Form
         base.OnHandleCreated(e);
         try
         {
-            int pref = 2; // DWMWCP_ROUND
-            _ = DwmSetWindowAttribute(Handle, 33, ref pref, sizeof(int));
+            int val = _ctx.Settings.Theme == BrowserTheme.Dark ? 1 : 0;
+            _ = DwmSetWindowAttribute(Handle, 20, ref val, sizeof(int));
         }
         catch { }
     }
 
-    protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+    protected override void OnPaint(PaintEventArgs e)
     {
-        if (keyData == Keys.Escape && !_comboDropDownOpen)
-        {
-            SafeClose();
-            return true;
-        }
-        return base.ProcessCmdKey(ref msg, keyData);
+        base.OnPaint(e);
+        using var pen = new Pen(_p.Border, 1f);
+        e.Graphics.DrawRectangle(pen, 0, 0, Width - 1, Height - 1);
+    }
+
+    public void PopulatePreviewSample() => RefreshUiState();
+
+    public void SimulateVpnToggleForTest(bool enable)
+    {
+        _ctx.Settings.VpnEnabled = enable;
+        if (enable && Array.IndexOf(AdvancedModes, _ctx.Settings.ProxyMode) < 0)
+            _ctx.Settings.ProxyMode = ProxyMode.CloudflareWarp;
+        SaveAndRefresh();
     }
 
     public void SafeClose()
     {
-        if (_closing || IsDisposed) return;
+        if (_closing) return;
         _closing = true;
-        _outsideClickTimer.Stop();
-        _bwTimer.Stop();
-        Close();
+        try { _outsideClickTimer.Stop(); } catch { }
+        try { Close(); } catch { }
     }
 
-    private async Task ProbeLocalTunnelsAsync()
+    protected override void Dispose(bool disposing)
     {
-        bool warp = await ProxyService.CheckLocalPortAsync("127.0.0.1", 40000);
-        bool tor9050 = await ProxyService.CheckLocalPortAsync("127.0.0.1", 9050);
-        bool tor9150 = !tor9050 && await ProxyService.CheckLocalPortAsync("127.0.0.1", 9150);
-        if (IsDisposed) return;
-
-        string warpTxt = warp ? "WARP: Açık (:40000)" : "WARP: Kapalı";
-        string torTxt = tor9050 ? "Tor: Açık (:9050)" : tor9150 ? "Tor: Açık (:9150)" : "Tor: Kapalı";
-        _tunnelProbeLbl.Text = $"{warpTxt}   •   {torTxt}";
-        _tunnelProbeLbl.ForeColor = (warp || tor9050 || tor9150) ? _p.Green : _p.TextMuted;
+        if (disposing)
+        {
+            try { _outsideClickTimer.Dispose(); } catch { }
+        }
+        base.Dispose(disposing);
     }
 
-    private void PopulateProfilesCombo()
+    private void PositionOnScreen()
     {
-        bool prev = _syncingUi;
+        var wa = Screen.FromPoint(_anchorBottomLeftScreen).WorkingArea;
+        int x = Math.Clamp(_anchorBottomLeftScreen.X, wa.Left + 6, Math.Max(wa.Left + 6, wa.Right - Width - 6));
+        int y = Math.Clamp(_anchorBottomLeftScreen.Y, wa.Top + 6, Math.Max(wa.Top + 6, wa.Bottom - Height - 6));
+        Location = new Point(x, y);
+    }
+
+    private void ToggleAdvancedDrawer()
+    {
+        _advancedExpanded = !_advancedExpanded;
+        _advancedPanel.Visible = _advancedExpanded;
+        _advancedToggleBtn.LabelText = _advancedExpanded
+            ? "⚙ Gelişmiş Proxy (WARP / Tor) & Gizlilik ▴"
+            : "⚙ Gelişmiş Proxy (WARP / Tor) & Gizlilik ▾";
+        Size = new Size(_popupW, _advancedExpanded ? _expandedHeight : _compactHeight);
+        PositionOnScreen();
+        if (_advancedExpanded)
+            _ = ProbeLocalTunnelAsync();
+    }
+
+    private void SaveAndRefresh()
+    {
+        _ctx.Storage.SaveSettings(_ctx.Settings);
+        if (_ctx.Settings.VpnEnabled)
+            _ctx.VpnRouter.ApplySettings(_ctx.Settings);
+        RefreshUiState();
+        _onSettingsChanged();
+    }
+
+    private void RefreshUiState()
+    {
         _syncingUi = true;
         try
         {
-            _profileCombo.Items.Clear();
-            _profileCombo.Items.Add("— Özel VPN Profili Seç —");
-            int sel = 0;
-            for (int i = 0; i < _ctx.Settings.VpnProfiles.Count; i++)
+            var s = _ctx.Settings;
+            bool dnsOn = s.DohProvider != DohProvider.Off;
+            _dnsToggle.Checked = dnsOn;
+            _proxyToggle.Checked = s.VpnEnabled;
+
+            var host = s.DohProvider switch
             {
-                var vp = _ctx.Settings.VpnProfiles[i];
-                _profileCombo.Items.Add($"{vp.Name} ({vp.ProxyUrl})");
-                if (vp.Id == _ctx.Settings.ActiveVpnProfileId)
-                    sel = i + 1;
+                DohProvider.Cloudflare => "one.one.one.one (1.1.1.1)",
+                DohProvider.AdGuard => "dns.adguard-dns.com",
+                DohProvider.Quad9 => "dns.quad9.net",
+                DohProvider.Google => "dns.google (8.8.8.8)",
+                _ => "Sistem DNS"
+            };
+
+            _heroCard.BorderColor = dnsOn ? _p.Green : _p.Border;
+            _heroStatusLbl.ForeColor = dnsOn ? _p.Green : _p.TextMuted;
+            _heroStatusLbl.Text = dnsOn
+                ? $"Aktif • {host}"
+                : "Kapalı • Sistem DNS kullanılıyor";
+            _heroSubLbl.Text = s.VpnEnabled
+                ? $"Gelişmiş Tünel Açık ({s.ProxyMode}) • Yeniden başlatma gerekir"
+                : "Doğrudan hızlı bağlantı • Proxy/SSL hatası yok";
+
+            foreach (var (prov, btn) in _dnsBtns)
+            {
+                bool active = s.DohProvider == prov;
+                btn.NormalBg = active ? Color.FromArgb(42, _p.Accent) : _p.ElevatedBg;
+                btn.BorderColor = active ? _p.Accent : _p.Border;
+                btn.IconColor = active ? _p.Accent : _p.TextMuted;
+                btn.Invalidate();
             }
-            _profileCombo.SelectedIndex = sel;
+
+            _applyRestartBtn.NormalBg = _networkRestartNeeded ? Color.FromArgb(46, _p.Green) : _p.ElevatedBg;
+            _applyRestartBtn.BorderColor = _networkRestartNeeded ? _p.Green : _p.Border;
+            _applyRestartBtn.IconColor = _networkRestartNeeded ? _p.Green : _p.TextPrimary;
+            _applyRestartBtn.Invalidate();
+
+            _ipResultLbl.Text = _networkRestartNeeded
+                ? "Değişiklik yapıldı — uygulamak için 'Uygula & Yeniden Başlat' tıkla"
+                : $"Aktif Mod: {(s.VpnEnabled ? s.ProxyMode.ToString() : "Doğrudan")} • DNS: {host}";
+            _ipResultLbl.ForeColor = _networkRestartNeeded ? _p.Accent : _p.TextMuted;
+
+            _proxyBox.Enabled = s.ProxyMode == ProxyMode.Custom;
+            _heroCard.Invalidate();
         }
         finally
         {
-            _syncingUi = prev;
+            _syncingUi = false;
         }
     }
 
-    private void AddVpnProfileInline()
+    private async Task RunIpTraceTestAsync()
     {
-        _suppressOutsideDismiss = true;
-        try
-        {
-            var name = PromptDialog.Show(this, "VPN Profili Ekle", "Profil adı (ör: Almanya WireGuard/SOCKS5):", "", _p);
-            if (string.IsNullOrWhiteSpace(name)) return;
-            var addr = PromptDialog.Show(this, "VPN / Proxy Adresi", "Proxy adresi (ör: socks5://127.0.0.1:1080):", _proxyBox.Text.Trim(), _p);
-            if (string.IsNullOrWhiteSpace(addr)) return;
+        _ipResultLbl.Text = "Bağlantı ve IP kontrol ediliyor…";
+        _ipResultLbl.ForeColor = _p.Accent;
+        int port = _ctx.Settings.VpnEnabled ? _ctx.VpnRouter.ListenPort : 0;
+        var info = await ProxyService.FetchTraceAsync(_ctx.Settings, port);
+        if (IsDisposed) return;
+        _ipResultLbl.Text = info.Success
+            ? $"IP: {info.Ip} ({info.Location}) • {info.TunnelLabel}"
+            : $"Bağlantı kontrolü başarısız ({info.Location})";
+        _ipResultLbl.ForeColor = info.Success ? _p.Green : Color.FromArgb(248, 113, 113);
+    }
 
-            var prof = new VpnProfile { Name = name.Trim(), ProxyUrl = addr.Trim() };
-            _ctx.Settings.VpnProfiles.Add(prof);
-            _ctx.Settings.ActiveVpnProfileId = prof.Id;
-            _ctx.Settings.ProxyMode = ProxyMode.Custom;
-            _ctx.Settings.CustomProxy = prof.ProxyUrl;
-            _ctx.Settings.VpnEnabled = true;
-            PopulateProfilesCombo();
-            SyncControlsFromSettings();
-            ApplyLiveAndNotify();
+    private async Task ProbeLocalTunnelAsync()
+    {
+        var mode = _ctx.Settings.ProxyMode;
+        if (mode == ProxyMode.CloudflareWarp)
+        {
+            bool ok = await ProxyService.CheckLocalPortAsync("127.0.0.1", 40000);
+            if (!IsDisposed)
+            {
+                _tunnelProbeLbl.Text = ok
+                    ? "✓ Cloudflare WARP (127.0.0.1:40000) çalışıyor"
+                    : "Cloudflare WARP portu (40000) bulunamadı (WARP istemcisini açın)";
+                _tunnelProbeLbl.ForeColor = ok ? _p.Green : _p.TextMuted;
+            }
         }
-        finally
+        else if (mode == ProxyMode.Tor)
         {
-            _suppressOutsideDismiss = false;
+            bool ok = await ProxyService.CheckLocalPortAsync("127.0.0.1", 9050) || await ProxyService.CheckLocalPortAsync("127.0.0.1", 9150);
+            if (!IsDisposed)
+            {
+                _tunnelProbeLbl.Text = ok
+                    ? "✓ Tor SOCKS5 (9050/9150) çalışıyor"
+                    : "Tor servisi (9050/9150) bulunamadı";
+                _tunnelProbeLbl.ForeColor = ok ? _p.Green : _p.TextMuted;
+            }
         }
-    }
-
-    private void DeleteActiveVpnProfile()
-    {
-        int idx = _profileCombo.SelectedIndex;
-        if (idx <= 0 || idx - 1 >= _ctx.Settings.VpnProfiles.Count) return;
-        _ctx.Settings.VpnProfiles.RemoveAt(idx - 1);
-        _ctx.Settings.ActiveVpnProfileId = string.Empty;
-        _ctx.Storage.SaveSettings(_ctx.Settings);
-        PopulateProfilesCombo();
-        ApplyLiveAndNotify();
-    }
-
-    private int AddSectionTitle(Panel host, string text, int y, int padX, int width, Func<int, int> S)
-    {
-        host.Controls.Add(new Label
+        else
         {
-            Text = text,
-            Location = new Point(padX, y),
-            Size = new Size(width, S(18)),
-            Font = new Font("Segoe UI", 8.25f, FontStyle.Bold),
-            ForeColor = _p.Accent,
-            UseMnemonic = false
-        });
-        return y + S(20);
-    }
-
-    private int AddDivider(Panel host, int y, int padX, int width, Func<int, int> S)
-    {
-        host.Controls.Add(new Panel { Location = new Point(padX, y + S(1)), Size = new Size(width, 1), BackColor = _p.Border });
-        return y + S(7);
-    }
-
-    private (ModernToggleSwitch Toggle, int NextY) AddToggleRow(
-        Panel host, string label, bool checkedVal, int y, int padX, int width, Func<int, int> S, Action<bool> onChanged)
-    {
-        int togW = S(42);
-        int togH = S(21);
-        var lbl = new Label
-        {
-            Text = label,
-            Location = new Point(padX, y),
-            Size = new Size(width - togW - S(8), S(23)),
-            Font = new Font("Segoe UI", 8.25f),
-            ForeColor = _p.TextPrimary,
-            TextAlign = ContentAlignment.MiddleLeft,
-            UseMnemonic = false
-        };
-        var tog = new ModernToggleSwitch
-        {
-            Checked = checkedVal,
-            Location = new Point(padX + width - togW, y + S(1)),
-            Size = new Size(togW, togH),
-            OnColorStart = _p.Accent,
-            OnColorEnd = _p.AccentPurple,
-            OffTrackColor = _p.Border
-        };
-        tog.CheckedChanged += (_, _) => onChanged(tog.Checked);
-        host.Controls.AddRange(new Control[] { lbl, tog });
-        return (tog, y + S(25));
-    }
-
-    private ComboBox MakeCombo(Point loc, int width, string[] items, int selectedIndex)
-    {
-        var cb = new ComboBox
-        {
-            Location = loc,
-            Width = width,
-            DropDownStyle = ComboBoxStyle.DropDownList,
-            DrawMode = DrawMode.OwnerDrawFixed,
-            ItemHeight = (int)Math.Round(23 * _sc),
-            BackColor = _p.BaseBg,
-            ForeColor = _p.TextPrimary,
-            Font = new Font("Segoe UI", 8.25f),
-            FlatStyle = FlatStyle.Flat
-        };
-        cb.DropDown += (_, _) => _comboDropDownOpen = true;
-        cb.DropDownClosed += (_, _) =>
-        {
-            _comboDropDownOpen = false;
-            _lastComboCloseUtc = DateTime.UtcNow;
-        };
-        cb.DrawItem += (_, e) =>
-        {
-            if (e.Index < 0) return;
-            bool sel = (e.State & DrawItemState.Selected) != 0;
-            using var br = new SolidBrush(sel ? _p.HoverBg : _p.BaseBg);
-            e.Graphics.FillRectangle(br, e.Bounds);
-            TextRenderer.DrawText(e.Graphics, cb.Items[e.Index]?.ToString() ?? "", cb.Font,
-                new Rectangle(e.Bounds.X + 8, e.Bounds.Y, e.Bounds.Width - 16, e.Bounds.Height),
-                _p.TextPrimary, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
-        };
-        if (items.Length > 0)
-        {
-            cb.Items.AddRange(items);
-            cb.SelectedIndex = Math.Clamp(selectedIndex, 0, items.Length - 1);
+            _tunnelProbeLbl.Text = "Özel SOCKS5 veya HTTPS proxy adresini yukarıya yazın";
+            _tunnelProbeLbl.ForeColor = _p.TextMuted;
         }
-        return cb;
     }
 
     private IconButton MakeSmallBtn(string text, Point loc, int width, int height, EventHandler onClick)
@@ -1219,8 +607,8 @@ public sealed class VpnPrivacyPopup : Form
             LabelText = text,
             Location = loc,
             Size = new Size(width, height),
-            CornerRadius = 7,
-            Font = new Font("Segoe UI", 8f, FontStyle.Bold),
+            CornerRadius = 8,
+            Font = new Font("Segoe UI", 8.25f, FontStyle.Bold),
             NormalBg = _p.ElevatedBg,
             HoverBg = _p.HoverBg,
             IconColor = _p.TextPrimary,
@@ -1230,13 +618,71 @@ public sealed class VpnPrivacyPopup : Form
         return b;
     }
 
-    protected override void Dispose(bool disposing)
+    private ComboBox MakeCombo(Point loc, int width, string[] items, int selectedIdx)
     {
-        if (disposing)
+        var cb = new ComboBox
         {
-            _outsideClickTimer.Dispose();
-            _bwTimer.Dispose();
-        }
-        base.Dispose(disposing);
+            Location = loc,
+            Size = new Size(width, 26),
+            DropDownStyle = ComboBoxStyle.DropDownList,
+            BackColor = _p.ElevatedBg,
+            ForeColor = _p.TextPrimary,
+            FlatStyle = FlatStyle.Flat,
+            Font = new Font("Segoe UI", 8.5f)
+        };
+        cb.Items.AddRange(items);
+        if (selectedIdx >= 0 && selectedIdx < items.Length)
+            cb.SelectedIndex = selectedIdx;
+        cb.DropDown += (_, _) => _comboDropDownOpen = true;
+        cb.DropDownClosed += (_, _) =>
+        {
+            _comboDropDownOpen = false;
+            _lastComboCloseUtc = DateTime.UtcNow;
+        };
+        return cb;
+    }
+
+    private (ModernToggleSwitch toggle, int nextY) AddToggleRow(
+        Panel parent, string label, bool initial, int y, int padX, int innerW, Func<int, int> S, Action<bool> onChanged)
+    {
+        int rowH = S(28);
+        int togW = S(40);
+        int togH = S(20);
+        parent.Controls.Add(new Label
+        {
+            Text = label,
+            Location = new Point(padX, y + S(4)),
+            Size = new Size(innerW - togW - S(8), S(20)),
+            Font = new Font("Segoe UI", 8.25f),
+            ForeColor = _p.TextPrimary,
+            AutoEllipsis = true,
+            UseMnemonic = false
+        });
+        var tog = new ModernToggleSwitch
+        {
+            Checked = initial,
+            Location = new Point(padX + innerW - togW, y + S(4)),
+            Size = new Size(togW, togH),
+            OnColorStart = _p.Green,
+            OnColorEnd = _p.Accent,
+            OffTrackColor = _p.Border
+        };
+        tog.CheckedChanged += (_, _) =>
+        {
+            if (!_syncingUi) onChanged(tog.Checked);
+        };
+        parent.Controls.Add(tog);
+        return (tog, y + rowH);
+    }
+
+    private int AddDivider(Panel parent, int y, int padX, int innerW, Func<int, int> S)
+    {
+        parent.Controls.Add(new Panel
+        {
+            Location = new Point(padX, y),
+            Size = new Size(innerW, 1),
+            BackColor = _p.Border
+        });
+        return y + S(8);
     }
 }

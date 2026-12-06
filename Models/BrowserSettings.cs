@@ -21,7 +21,8 @@ public enum DohProvider
     Off = 0,
     Cloudflare = 1,
     Quad9 = 2,
-    AdGuard = 3
+    AdGuard = 3,
+    Google = 4
 }
 
 public sealed class VpnProfile
@@ -50,7 +51,7 @@ public sealed class SavedSession
 
 public sealed class BrowserSettings
 {
-    public string Version { get; set; } = "5.2.11";
+    public string Version { get; set; } = "5.3.0";
     public string HomePage { get; set; } = "https://www.google.com";
     public string SearchEngine { get; set; } = "https://www.google.com/search?q=";
     public BrowserTheme Theme { get; set; } = BrowserTheme.Dark;

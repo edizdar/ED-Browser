@@ -275,7 +275,7 @@ public sealed class MainForm : Form
             Font = new Font("Segoe UI", 7.75f, FontStyle.Bold),
             Margin = new Padding(2, 0, 2, 0)
         };
-        _vpnBtn.SetTooltip("VPN, Anlık Sunucu Seçici, DoH ve Gizlilik Kalkanı");
+        _vpnBtn.SetTooltip("Özel DNS (1.1.1.1 DoH) & Gizlilik Kalkanı");
         _vpnBtn.Click += (_, _) => ShowVpnPrivacyPopup();
 
         _urlBox = new TextBox
@@ -1122,10 +1122,6 @@ public sealed class MainForm : Form
                 bool restored = await RestorePreviousSessionAsync();
                 if (!restored)
                     await AddTabAsync(_ctx.Settings.HomePage);
-                if (_ctx.Settings.VpnEnabled && _ctx.Settings.ProxyMode == ProxyMode.FreeCommunity)
-                    _ = EnsureHealthyFreeServerOnStartupAsync();
-                else
-                    _ = PrewarmFreeVpnPoolSilentlyAsync();
             }
             else
             {
@@ -1133,10 +1129,6 @@ public sealed class MainForm : Form
                     ? initialUrl
                     : _ctx.Settings.HomePage;
                 await AddTabAsync(startUrl);
-                if (_ctx.Settings.VpnEnabled && _ctx.Settings.ProxyMode == ProxyMode.FreeCommunity)
-                    _ = EnsureHealthyFreeServerOnStartupAsync();
-                else
-                    _ = PrewarmFreeVpnPoolSilentlyAsync();
             }
             RefreshMemoryBadge();
             if (!_incognito && !skipInitialNavigate && _ctx.Settings.CheckUpdatesOnStartup)
@@ -1615,33 +1607,47 @@ public sealed class MainForm : Form
     private void UpdateVpnBadge()
     {
         var s = _ctx.Settings;
-        bool tunnelActive = s.VpnEnabled;
-        if (!tunnelActive)
+        if (s.VpnEnabled)
         {
-            _vpnBtn.LabelText = "VPN";
-            _vpnBtn.NormalBg = _palette.ElevatedBg;
+            _vpnBtn.LabelText = s.ProxyMode switch
+            {
+                ProxyMode.CloudflareWarp => "WARP ✓",
+                ProxyMode.Tor => "TOR ✓",
+                ProxyMode.Custom => "PROXY ✓",
+                _ => "VPN ✓"
+            };
+            _vpnBtn.NormalBg = Color.FromArgb(38, _palette.Green);
             _vpnBtn.HoverBg = _palette.HoverBg;
-            _vpnBtn.IconColor = _palette.TextMuted;
-            _vpnBtn.BorderColor = _palette.Border;
-            _vpnBtn.SetTooltip($"VPN Kapalı • DoH: {s.DohProvider}\nTek tıkla açmak ve sunucu seçmek için tıkla");
+            _vpnBtn.IconColor = _palette.Green;
+            _vpnBtn.BorderColor = _palette.Green;
+            _vpnBtn.SetTooltip($"Aktif Tünel: {s.ProxyMode} • DoH: {s.DohProvider}\nYönetmek için tıkla");
             return;
         }
 
-        _vpnBtn.LabelText = s.ProxyMode switch
+        if (s.DohProvider != DohProvider.Off)
         {
-            ProxyMode.FreeCommunity when !string.IsNullOrWhiteSpace(s.ActiveFreeServerCountry)
-                => $"VPN • {s.ActiveFreeServerCountry}",
-            ProxyMode.FreeCommunity => "VPN ✓",
-            ProxyMode.CloudflareWarp => "WARP ✓",
-            ProxyMode.Tor => "TOR ✓",
-            ProxyMode.Custom => "VPN ✓",
-            _ => "VPN ✓"
-        };
-        _vpnBtn.NormalBg = Color.FromArgb(38, _palette.Green);
+            _vpnBtn.LabelText = s.DohProvider switch
+            {
+                DohProvider.Cloudflare => "1.1.1.1",
+                DohProvider.AdGuard => "AdGuard",
+                DohProvider.Quad9 => "Quad9",
+                DohProvider.Google => "8.8.8.8",
+                _ => "DNS"
+            };
+            _vpnBtn.NormalBg = Color.FromArgb(32, _palette.Accent);
+            _vpnBtn.HoverBg = _palette.HoverBg;
+            _vpnBtn.IconColor = _palette.Accent;
+            _vpnBtn.BorderColor = _palette.Accent;
+            _vpnBtn.SetTooltip($"Özel DNS Aktif ({_vpnBtn.LabelText} • Şifreli DoH)\nDoğrudan hızlı bağlantı • Değiştirmek için tıkla");
+            return;
+        }
+
+        _vpnBtn.LabelText = "DNS";
+        _vpnBtn.NormalBg = _palette.ElevatedBg;
         _vpnBtn.HoverBg = _palette.HoverBg;
-        _vpnBtn.IconColor = _palette.Green;
-        _vpnBtn.BorderColor = _palette.Green;
-        _vpnBtn.SetTooltip($"Aktif VPN: {_ctx.VpnRouter.CurrentRouteSummary} (Router :{_ctx.VpnRouter.ListenPort})\nDoH: {s.DohProvider} • Tıkla: Yönet");
+        _vpnBtn.IconColor = _palette.TextMuted;
+        _vpnBtn.BorderColor = _palette.Border;
+        _vpnBtn.SetTooltip("Özel DNS Kapalı (Sistem DNS)\n1.1.1.1 Özel DNS açmak için tıkla");
     }
 
     private void ShowVpnPrivacyPopup()
@@ -3145,7 +3151,7 @@ public sealed class MainForm : Form
         menu.Items.Add("TV'ye / Android'e Yayınla (Kalite Kayıpsız)", null, (_, _) => _ = ShowCastToTvDialogAsync());
         menu.Items.Add("Video Hız & Ses Yükseltici (%300)", null, (_, _) => ShowMediaBoostDialog());
         menu.Items.Add("Sayfa Değişiklik Takipçisi", null, (_, _) => OpenPageWatcherDialog());
-        menu.Items.Add("VPN & Gizlilik Kalkanını Aç", null, (_, _) => ShowVpnPrivacyPopup());
+        menu.Items.Add("Özel DNS (1.1.1.1) & Gizlilik Kalkanı", null, (_, _) => ShowVpnPrivacyPopup());
         menu.Items.Add("Okuyucu Modu (Ctrl+Alt+R)", null, async (_, _) =>
         {
             if (_activeTab is not null) await _activeTab.ToggleReaderModeAsync();
@@ -3339,7 +3345,7 @@ public sealed class MainForm : Form
 
         // 1. Browser Commands
         entries.Add(new("Komut", "Yeni Sekme Aç", "Boş yeni sekme", "Ctrl+T", () => _ = AddTabAsync()));
-        entries.Add(new("Komut", "VPN & Gizlilik Kalkanı", "Ücretsiz tek tık VPN & sanal konum", "", ShowVpnPrivacyPopup));
+        entries.Add(new("Komut", "Özel DNS (1.1.1.1) & Gizlilik Kalkanı", "one.one.one.one DoH, AdGuard, Quad9 & Proxy", "", ShowVpnPrivacyPopup));
         entries.Add(new("Komut", "Bu Sitede Zorunlu Koyu Mod", "Açık siteyi göz dostu koyu moda çevir", "", () => _ = ToggleForceDarkCurrentSiteAsync()));
         entries.Add(new("Komut", "Telefon Modu — Android Pixel 8", "Gerçek mobil UA + Client Hints + Touch", "Ctrl+Shift+M", () => _ = ApplyMobileProfileAsync(MobileDeviceProfile.AndroidPixel8)));
         entries.Add(new("Komut", "Telefon Modu — iPhone 15 Pro", "iOS 17 Safari mobil görünüm + Touch", "", () => _ = ApplyMobileProfileAsync(MobileDeviceProfile.IPhone15Pro)));
@@ -3894,7 +3900,11 @@ public sealed class MainForm : Form
             Assert(upPub && upRes == "https://example.com/page" && !upLoc,
                 "HTTPS-Only upgrades public HTTP URLs and skips localhost");
 
-            var warpSettings = new BrowserSettings { ProxyMode = ProxyMode.CloudflareWarp, DohProvider = DohProvider.Quad9, WebRtcLeakProtection = true };
+            var defaultDnsArgs = ProxyService.BuildChromiumProxyArgs(new BrowserSettings(), localRouterPort: 18745);
+            Assert(!defaultDnsArgs.Contains("--proxy-server") && defaultDnsArgs.Contains("one.one.one.one/dns-query") && defaultDnsArgs.Contains("--dns-over-https-mode=secure"),
+                "Default settings use direct native networking + Private DNS (one.one.one.one) with zero forced proxy");
+
+            var warpSettings = new BrowserSettings { VpnEnabled = true, ProxyMode = ProxyMode.CloudflareWarp, DohProvider = DohProvider.Quad9, WebRtcLeakProtection = true };
             var warpArgs = ProxyService.BuildChromiumProxyArgs(warpSettings);
             var browserArgs = BrowserContext.BuildBrowserArguments(warpSettings);
             Assert(warpArgs.Contains("127.0.0.1:40000") && warpArgs.Contains("dns.quad9.net") && browserArgs.Contains("disable_non_proxied_udp"),

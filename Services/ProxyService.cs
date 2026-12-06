@@ -153,47 +153,59 @@ public static partial class ProxyService
     public static string BuildChromiumProxyArgs(BrowserSettings settings, int localRouterPort = 0)
     {
         var args = new List<string>();
-        if (localRouterPort > 0)
+        // CRITICAL (v5.3.0): NEVER force a loopback --proxy-server when VPN/Proxy is OFF.
+        // Direct native Chromium networking avoids ERR_TUNNEL_CONNECTION_FAILED, avoids MITM
+        // ERR_CERT_AUTHORITY_INVALID, and allows Chromium's native Private DNS (DoH 1.1.1.1) to work.
+        if (settings.VpnEnabled)
         {
-            args.Add($"--proxy-server=\"http://127.0.0.1:{localRouterPort}\"");
-            args.Add("--proxy-bypass-list=\"localhost;127.0.0.1;<local>\"");
-        }
-        else
-        {
-            switch (settings.ProxyMode)
+            if (localRouterPort > 0)
             {
-                case ProxyMode.Direct:
-                    args.Add("--no-proxy-server");
-                    break;
-
-                case ProxyMode.Tor:
-                case ProxyMode.CloudflareWarp:
-                case ProxyMode.Custom:
-                case ProxyMode.FreeCommunity:
-                    var eff = ResolveEffectiveProxyUrl(settings, ignoreVpnEnabledFlag: true);
-                    if (!string.IsNullOrWhiteSpace(eff))
-                    {
-                        args.Add($"--proxy-server=\"{eff}\"");
-                        args.Add("--proxy-bypass-list=\"localhost;127.0.0.1;<local>\"");
-                    }
-                    break;
-
-                case ProxyMode.System:
-                default:
-                    break;
+                args.Add($"--proxy-server=\"http://127.0.0.1:{localRouterPort}\"");
+                args.Add("--proxy-bypass-list=\"localhost;127.0.0.1;<local>\"");
             }
+            else
+            {
+                switch (settings.ProxyMode)
+                {
+                    case ProxyMode.Direct:
+                        args.Add("--no-proxy-server");
+                        break;
+
+                    case ProxyMode.Tor:
+                    case ProxyMode.CloudflareWarp:
+                    case ProxyMode.Custom:
+                    case ProxyMode.FreeCommunity:
+                        var eff = ResolveEffectiveProxyUrl(settings, ignoreVpnEnabledFlag: true);
+                        if (!string.IsNullOrWhiteSpace(eff))
+                        {
+                            args.Add($"--proxy-server=\"{eff}\"");
+                            args.Add("--proxy-bypass-list=\"localhost;127.0.0.1;<local>\"");
+                        }
+                        break;
+
+                    case ProxyMode.System:
+                    default:
+                        break;
+                }
+            }
+        }
+        else if (settings.ProxyMode == ProxyMode.Direct)
+        {
+            args.Add("--no-proxy-server");
         }
 
         string? dohTemplate = settings.DohProvider switch
         {
-            DohProvider.Cloudflare => "https://cloudflare-dns.com/dns-query",
+            DohProvider.Cloudflare => "https://one.one.one.one/dns-query",
             DohProvider.Quad9 => "https://dns.quad9.net/dns-query",
             DohProvider.AdGuard => "https://dns.adguard-dns.com/dns-query",
-            _ => settings.UseCloudflareDoH ? "https://cloudflare-dns.com/dns-query" : null
+            DohProvider.Google => "https://dns.google/dns-query",
+            _ => settings.UseCloudflareDoH ? "https://one.one.one.one/dns-query" : null
         };
 
         if (!string.IsNullOrEmpty(dohTemplate))
         {
+            args.Add("--enable-features=DnsOverHttps");
             args.Add("--dns-over-https-mode=secure");
             args.Add($"--dns-over-https-templates=\"{dohTemplate}\"");
         }

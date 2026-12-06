@@ -35,8 +35,11 @@ public sealed class BrowserContext
         AdBlocker = new AdBlockerService(Storage);
         Extensions = new ExtensionService(Storage);
         VpnRouter = new LocalVpnRouterService();
-        VpnRouter.Start();
-        VpnRouter.ApplySettings(Settings);
+        if (Settings.VpnEnabled)
+        {
+            VpnRouter.Start();
+            VpnRouter.ApplySettings(Settings);
+        }
         PageWatcher = new PageWatcherService(Storage);
         Bookmarks = Storage.LoadBookmarks();
         History = Storage.LoadHistory();
@@ -203,6 +206,13 @@ public sealed class BrowserContext
         }
     }
 
+    public void EnsureVpnRouterStarted()
+    {
+        if (VpnRouter.ListenPort <= 0)
+            VpnRouter.Start();
+        VpnRouter.ApplySettings(Settings);
+    }
+
     public async Task<CoreWebView2Environment> CreateFallbackSessionEnvironmentAsync(bool minimalOptions = false)
     {
         await _envLock.WaitAsync();
@@ -219,7 +229,8 @@ public sealed class BrowserContext
             }
             else
             {
-                var args = BuildBrowserArguments(Settings, VpnRouter.ListenPort);
+                var routerPort = Settings.VpnEnabled ? VpnRouter.ListenPort : 0;
+                var args = BuildBrowserArguments(Settings, routerPort);
                 var options = new CoreWebView2EnvironmentOptions(args)
                 {
                     Language = "tr-TR",
@@ -247,7 +258,8 @@ public sealed class BrowserContext
             if (userDataOverride is null && _sharedEnv is not null)
                 return _sharedEnv;
 
-            var args = BuildBrowserArguments(Settings, VpnRouter.ListenPort);
+            var routerPort = Settings.VpnEnabled ? VpnRouter.ListenPort : 0;
+            var args = BuildBrowserArguments(Settings, routerPort);
             var options = new CoreWebView2EnvironmentOptions(args)
             {
                 Language = "tr-TR",

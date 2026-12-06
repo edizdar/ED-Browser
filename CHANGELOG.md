@@ -2,6 +2,16 @@
 
 ---
 
+## v5.3.0 — Özel DNS (`1.1.1.1` / `one.one.one.one` DoH) Kalkanı & `ERR_TUNNEL_CONNECTION_FAILED` / `ERR_CERT_AUTHORITY_INVALID` Kesin Çözümü
+- 🛡️ **Zorunlu Yerel Proxy Kaldırıldı (`Services/ProxyService.cs`, `Services/BrowserContext.cs`):**
+  - Önceki sürümlerde VPN kapalı olsa bile tüm trafiğin yerel proxy (`127.0.0.1:18745`) üzerinden geçirilmesi nedeniyle oluşan **`ERR_TUNNEL_CONNECTION_FAILED`** hatası ve çoklu pencere port çakışması kökten giderildi.
+  - Güvenilmez halka açık ücretsiz proxy'lerden kaynaklanan **`net::ERR_CERT_AUTHORITY_INVALID`** sertifika hataları tamamen ortadan kaldırıldı; mevcut kullanıcılar yükseltmede otomatik olarak doğrudan + `one.one.one.one` Özel DNS moduna geçirilir (`Services/StorageService.cs`).
+- 🌐 **Birinci Sınıf Özel DNS (`one.one.one.one` DoH) Kalkanı (`UI/VpnPrivacyPopup.cs`, `UI/MainForm.cs`):**
+  - Araç çubuğunda artık canlı **`1.1.1.1`** (veya seçilen `AdGuard`, `Quad9`, `8.8.8.8`) Özel DNS rozeti yer alır; Chromium yerel olarak şifreli **DNS-over-HTTPS (`--enable-features=DnsOverHttps --dns-over-https-mode=secure`)** ile doğrudan, hız kayıpsız bağlanır.
+  - İsteğe bağlı **Cloudflare WARP (`127.0.0.1:40000`)**, **Tor (`127.0.0.1:9050`)** ve **Özel SOCKS5/HTTPS Proxy** desteği *"Gelişmiş Proxy & Gizlilik"* çekmecesinde korunur ve yalnızca kullanıcı açıkça açtığında devreye girer.
+
+---
+
 ## v5.2.11 — Akıllı WebView2 Kurulum Takibi & Canlı Süre Sayacı
 - ⏱️ **2 Saniyede Bir Akıllı Motor Hazırlık Kontrolü (`Services/BrowserContext.cs`, `Installer/SetupForm.cs`):**
   - WebView2 eksik olan bilgisayarlarda artık sessiz (`/silent`) mod yerine Microsoft'un yerel indirme ilerleme penceresi (`/install`) açılır; kullanıcı gerçek indirme yüzdesini görür ve yanlışlıkla zaman aşımına düşülmez.

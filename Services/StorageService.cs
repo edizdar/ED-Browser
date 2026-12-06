@@ -137,13 +137,18 @@ public sealed class StorageService
         s.VpnProfiles ??= new List<VpnProfile>();
         s.AdBlockWhitelistHosts ??= new List<string>();
         s.HttpsOnlyBypassHosts ??= new List<string>();
-        if (s.Version == "4.4.0" && s.ProxyMode == ProxyMode.FreeCommunity)
+        // v5.3.0: retire flaky public proxy relays in favor of direct native Private DNS (1.1.1.1 DoH)
+        if (s.ProxyMode == ProxyMode.FreeCommunity)
         {
+            s.VpnEnabled = false;
+            s.ProxyMode = ProxyMode.System;
             s.ActiveFreeServerUrl = string.Empty;
             s.ActiveFreeServerLabel = string.Empty;
             s.ActiveFreeServerCountry = string.Empty;
+            if (s.DohProvider == DohProvider.Off)
+                s.DohProvider = DohProvider.Cloudflare;
         }
-        s.Version = "5.2.11";
+        s.Version = "5.3.0";
         s.AutoSleepMinutes = Math.Clamp(s.AutoSleepMinutes, 1, 120);
         s.DeepUnloadMinutes = Math.Clamp(s.DeepUnloadMinutes, 2, 240);
         s.RendererProcessLimit = Math.Clamp(s.RendererProcessLimit, 1, 8);
