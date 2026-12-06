@@ -1677,14 +1677,17 @@ public sealed class MainForm : Form
     private void SyncAddressBar()
     {
         if (_activeTab is null) return;
+        var displayUrl = !string.IsNullOrEmpty(_activeTab.DisplayUrlOverride)
+            ? _activeTab.DisplayUrlOverride
+            : _activeTab.Url;
         if (!_urlBox.Focused)
         {
             _suppressAutocomplete = true;
-            _urlBox.Text = _activeTab.Url;
+            _urlBox.Text = displayUrl;
             _suppressAutocomplete = false;
         }
 
-        var u = _activeTab.Url;
+        var u = displayUrl;
         if (u.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
         {
             _secBtn.IconType = VectorIcon.Lock;
@@ -3584,18 +3587,57 @@ public sealed class MainForm : Form
 
             var pageUrl = _activeTab?.Url ?? string.Empty;
             var pageTitle = _activeTab?.Title ?? "Doğrudan Video Oynatıcı";
+            var cookieHeader = _activeTab is not null
+                ? await _activeTab.GetCookieHeaderForUrlAsync(streamUrl)
+                : string.Empty;
 
+            // Prepare background CORS/1.1.1.1-DoH fallback server silently (NEVER shown in address bar!)
+            _directPlayerServer.SetCookieHeader(cookieHeader);
             _directPlayerServer.SetCandidateStreams(streams);
             _directPlayerServer.StartOrUpdate(streamUrl, pageUrl, pageTitle);
-            var directUrl = $"{_directPlayerServer.LocalDirectPlayerUrl}?t={DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}";
+            var fallbackRelayUrl = _directPlayerServer.LocalStreamUrl;
 
             _streamDrawerPinnedByUser = false;
             _streamDrawer.Visible = false;
 
-            if (inNewTab || _activeTab is null)
-                await AddTabAsync(directUrl);
+            bool isHls = streamUrl.Contains(".m3u8", StringComparison.OrdinalIgnoreCase) ||
+                         streamUrl.Contains(".m3u", StringComparison.OrdinalIgnoreCase);
+
+            if (!inNewTab && _activeTab is not null)
+            {
+                bool onRealPage = pageUrl.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+                                  pageUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
+                if (onRealPage)
+                {
+                    bool mounted = await _activeTab.PlayDirectOverlayInTabAsync(streamUrl, streams, fallbackRelayUrl);
+                    if (mounted) return;
+                }
+
+                if (!isHls)
+                {
+                    await _activeTab.NavigateAsync(streamUrl);
+                    return;
+                }
+
+                var html = LocalLanCastServer.BuildDirectPlayerHtml(streamUrl, pageTitle, streams, fallbackRelayUrl);
+                await _activeTab.OpenDirectPlayerHtmlInTabAsync(html, streamUrl);
+                return;
+            }
+
+            // +Sekme: direct MP4/WebM opens the real stream URL; HLS opens via NavigateToString with real stream URL in address bar
+            if (!isHls)
+            {
+                await AddTabAsync(streamUrl);
+            }
             else
-                await _activeTab.NavigateAsync(directUrl);
+            {
+                await AddTabAsync(null);
+                if (_activeTab is not null)
+                {
+                    var html = LocalLanCastServer.BuildDirectPlayerHtml(streamUrl, pageTitle, streams, fallbackRelayUrl);
+                    await _activeTab.OpenDirectPlayerHtmlInTabAsync(html, streamUrl);
+                }
+            }
         }
         catch { }
     }
@@ -4747,6 +4789,12 @@ public sealed class MainForm : Form
                 && StreamSnifferHelper.IsLikelyAdVideoUrl("https://cdn.exoclick.com/vast/preroll.mp4")
                 && !StreamSnifferHelper.IsLikelyAdVideoUrl("https://cdn.moviesite.com/hd/1080p.mp4"),
                 "StreamSnifferHelper parses MP4 mvhd duration & filters <2min / VAST ad clips");
+            using (var dohClient = StreamSnifferHelper.CreateDohHttpClient(TimeSpan.FromSeconds(4)))
+            {
+                var directHtml = LocalLanCastServer.BuildDirectPlayerHtml("https://cdn.example.com/movie.m3u8", "Movie", new[] { "https://cdn.example.com/movie.m3u8" }, "http://127.0.0.1:1234/stream");
+                Assert(dohClient is not null && directHtml.Contains("https://cdn.example.com/movie.m3u8") && directHtml.Contains("loadStream(initialUrl, false)"),
+                    "Direct player loads real stream URL first with 1.1.1.1 DoH HttpClient fallback");
+            }
             var rewrittenHls = LocalLanCastServer.RewriteHlsPlaylist("#EXTM3U\n#EXTINF:6.0,\nseg01.ts\n", new Uri("https://cdn.example.com/v/master.m3u8"));
             Assert(rewrittenHls.Contains("/proxy?u=https%3A%2F%2Fcdn.example.com%2Fv%2Fseg01.ts"),
                 "LocalLanCastServer.RewriteHlsPlaylist rewrites relative HLS segments via Referer-aware /proxy");

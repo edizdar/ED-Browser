@@ -12,6 +12,7 @@ public sealed class BrowserTab : IDisposable
     public string Id { get; } = Guid.NewGuid().ToString("N");
     public string Title { get; private set; } = "Yeni Sekme";
     public string Url { get; private set; } = string.Empty;
+    public string? DisplayUrlOverride { get; set; }
     public bool IsLoading { get; private set; }
     public bool IsSleeping { get; private set; }
     public bool IsDeepUnloaded { get; private set; }
@@ -766,6 +767,8 @@ public sealed class BrowserTab : IDisposable
     private void OnNavigationStarting(object? sender, CoreWebView2NavigationStartingEventArgs e)
     {
         lock (_detectedMediaStreams) _detectedMediaStreams.Clear();
+        if (e.Uri.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || e.Uri.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+            DisplayUrlOverride = null;
         if (Uri.TryCreate(e.Uri, UriKind.Absolute, out var rawUri))
         {
             if (_ctx.Settings.HttpsOnlyMode &&
@@ -2181,6 +2184,218 @@ public sealed class BrowserTab : IDisposable
             catch { }
         }
         return results;
+    }
+
+    public async Task<string> GetCookieHeaderForUrlAsync(string url)
+    {
+        if (WebView?.CoreWebView2 is null || string.IsNullOrWhiteSpace(url)) return string.Empty;
+        try
+        {
+            var cookies = await WebView.CoreWebView2.CookieManager.GetCookiesAsync(url);
+            if (cookies is null || cookies.Count == 0) return string.Empty;
+            return string.Join("; ", cookies.Select(c => $"{c.Name}={c.Value}"));
+        }
+        catch
+        {
+            return string.Empty;
+        }
+    }
+
+    public async Task OpenDirectPlayerHtmlInTabAsync(string html, string displayStreamUrl)
+    {
+        await EnsureWebViewAsync();
+        if (_disposed || WebView?.CoreWebView2 is null) return;
+        DisplayUrlOverride = displayStreamUrl;
+        Title = "▶ Doğrudan Oynatıcı";
+        Url = displayStreamUrl;
+        WebView.CoreWebView2.NavigateToString(html);
+        StateChanged?.Invoke(this);
+    }
+
+    /// <summary>
+    /// Mounts a full-viewport ad-free IPTV-style cinema player directly inside the active tab
+    /// (zero 127.0.0.1 redirect, inherits WebView2's 1.1.1.1 DoH, cookies, Referer &amp; TLS).
+    /// Tries the direct upstream URL first and falls back to fallbackRelayUrl only on CORS/network error.
+    /// </summary>
+    public async Task<bool> PlayDirectOverlayInTabAsync(string streamUrl, IReadOnlyList<string> candidateStreams, string? fallbackRelayUrl = null)
+    {
+        if (_disposed || WebView?.CoreWebView2 is null || string.IsNullOrWhiteSpace(streamUrl))
+            return false;
+        try
+        {
+            var urlJson = JsonSerializer.Serialize(streamUrl);
+            var listJson = JsonSerializer.Serialize(candidateStreams ?? Array.Empty<string>());
+            var fbJson = JsonSerializer.Serialize(fallbackRelayUrl ?? string.Empty);
+            var script = $$"""
+                (function() {
+                    try {
+                        document.querySelectorAll('video').forEach(v => { try { v.pause(); } catch(_) {} });
+                        var old = document.getElementById('ed-direct-cinema');
+                        if (old) old.remove();
+
+                        var initialUrl = {{urlJson}};
+                        var list = {{listJson}};
+                        var fallbackUrl = {{fbJson}};
+                        if (!list.includes(initialUrl)) list.unshift(initialUrl);
+
+                        var root = document.createElement('div');
+                        root.id = 'ed-direct-cinema';
+                        root.style.cssText = 'position:fixed;inset:0;z-index:2147483647;background:#05070c;display:flex;flex-direction:column;font-family:system-ui,Segoe UI,sans-serif;color:#e2e8f0;';
+
+                        var bar = document.createElement('div');
+                        bar.style.cssText = 'background:#0f1422;border-bottom:1px solid #1e293b;padding:8px 12px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;';
+
+                        function mkBtn(txt, pri) {
+                            var b = document.createElement('button');
+                            b.textContent = txt;
+                            b.style.cssText = pri
+                                ? 'background:#38bdf8;color:#0b1120;border:none;border-radius:7px;padding:6px 12px;font-size:12px;font-weight:700;cursor:pointer;white-space:nowrap;'
+                                : 'background:#1e293b;color:#e2e8f0;border:1px solid #334155;border-radius:7px;padding:6px 11px;font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap;';
+                            return b;
+                        }
+
+                        var backBtn = mkBtn('← Siteye Dön', false);
+                        var sel = document.createElement('select');
+                        sel.style.cssText = 'background:#171e30;color:#e2e8f0;border:1px solid #334155;border-radius:7px;padding:6px 8px;font-size:12px;max-width:240px;';
+                        list.forEach(function(u) {
+                            var o = document.createElement('option');
+                            o.value = u;
+                            o.textContent = u.length > 52 ? u.slice(0, 52) + '…' : u;
+                            if (u === initialUrl) o.selected = true;
+                            sel.appendChild(o);
+                        });
+                        if (list.length <= 1) sel.style.display = 'none';
+
+                        var box = document.createElement('input');
+                        box.type = 'text';
+                        box.value = initialUrl;
+                        box.style.cssText = 'flex:1;min-width:180px;background:#171e30;color:#f1f5f9;border:1px solid #334155;border-radius:7px;padding:6px 10px;font-size:12px;outline:none;';
+
+                        var playBtn = mkBtn('▶ Oynat', true);
+                        var copyBtn = mkBtn('📋 Kopyala', false);
+                        var qual = document.createElement('select');
+                        qual.style.cssText = 'display:none;background:#171e30;color:#e2e8f0;border:1px solid #334155;border-radius:7px;padding:6px 8px;font-size:12px;';
+
+                        var spd = document.createElement('select');
+                        spd.style.cssText = 'background:#171e30;color:#e2e8f0;border:1px solid #334155;border-radius:7px;padding:6px 8px;font-size:12px;';
+                        ['0.5','0.75','1','1.25','1.5','2'].forEach(function(s) {
+                            var o = document.createElement('option'); o.value = s; o.textContent = s + 'x';
+                            if (s === '1') o.selected = true;
+                            spd.appendChild(o);
+                        });
+
+                        var pipBtn = mkBtn('PiP', false);
+                        var fsBtn = mkBtn('⛶ Tam Ekran', false);
+                        bar.append(backBtn, sel, box, playBtn, copyBtn, qual, spd, pipBtn, fsBtn);
+
+                        var stage = document.createElement('div');
+                        stage.style.cssText = 'flex:1;position:relative;background:#000;display:flex;align-items:center;justify-content:center;overflow:hidden;';
+                        var v = document.createElement('video');
+                        v.controls = true; v.autoplay = true; v.playsInline = true;
+                        v.style.cssText = 'width:100%;height:100%;background:#000;outline:none;';
+                        var msg = document.createElement('div');
+                        msg.style.cssText = 'position:absolute;bottom:22px;left:50%;transform:translateX(-50%);background:rgba(15,23,42,.92);color:#bae6fd;border:1px solid #38bdf8;padding:8px 16px;border-radius:8px;font-size:13px;display:none;';
+                        stage.append(v, msg);
+                        root.append(bar, stage);
+
+                        var prevOverflow = document.documentElement.style.overflow;
+                        document.documentElement.style.overflow = 'hidden';
+                        document.body.appendChild(root);
+
+                        var activeHls = null;
+                        function showMsg(t, ms) { msg.textContent = t; msg.style.display = 'block'; if (ms) setTimeout(function(){ msg.style.display='none'; }, ms); }
+                        function cleanup() {
+                            try { if (activeHls) { activeHls.destroy(); activeHls = null; } } catch(_) {}
+                            try { v.pause(); v.removeAttribute('src'); v.load(); } catch(_) {}
+                            document.documentElement.style.overflow = prevOverflow;
+                            root.remove();
+                        }
+
+                        function loadStream(u, triedFallback) {
+                            try { if (activeHls) { activeHls.destroy(); activeHls = null; } } catch(_) {}
+                            qual.style.display = 'none';
+                            var isHls = /\.m3u8(\?|$|#)/i.test(u) || /\.m3u(\?|$|#)/i.test(u);
+                            if (!isHls) {
+                                v.onerror = function() {
+                                    if (!triedFallback && fallbackUrl && u === initialUrl) {
+                                        showMsg('Doğrudan akış engellendi — 1.1.1.1 yedek aktarım deneniyor…', 2500);
+                                        loadStream(fallbackUrl, true);
+                                    }
+                                };
+                                v.src = u;
+                                v.play().catch(function(){});
+                                return;
+                            }
+                            if (v.canPlayType('application/vnd.apple.mpegurl')) {
+                                v.src = u; v.play().catch(function(){});
+                                return;
+                            }
+                            function startHls() {
+                                if (!window.Hls || !window.Hls.isSupported()) { v.src = u; return; }
+                                var h = new window.Hls({ enableWorker: true, lowLatencyMode: false });
+                                activeHls = h;
+                                h.loadSource(u);
+                                h.attachMedia(v);
+                                h.on(window.Hls.Events.MANIFEST_PARSED, function() {
+                                    if (h.levels && h.levels.length > 1) {
+                                        qual.innerHTML = '<option value="-1">Kalite: Otomatik</option>';
+                                        h.levels.forEach(function(lv, idx) {
+                                            var o = document.createElement('option');
+                                            o.value = String(idx);
+                                            o.textContent = 'Kalite: ' + (lv.height ? (lv.height + 'p') : (Math.round((lv.bitrate||0)/1000) + ' kbps'));
+                                            qual.appendChild(o);
+                                        });
+                                        qual.style.display = 'inline-block';
+                                        qual.onchange = function() { h.currentLevel = parseInt(qual.value, 10); };
+                                    }
+                                    v.play().catch(function(){});
+                                });
+                                h.on(window.Hls.Events.ERROR, function(_, d) {
+                                    if (d && d.fatal) {
+                                        if (!triedFallback && fallbackUrl && u === initialUrl) {
+                                            showMsg('CORS engeli aşıldı — 1.1.1.1 yedek aktarım başlatılıyor…', 2500);
+                                            loadStream(fallbackUrl, true);
+                                        } else {
+                                            showMsg('Akış yüklenemedi: ' + (d.details || 'hata'), 0);
+                                        }
+                                    }
+                                });
+                            }
+                            if (window.Hls) { startHls(); }
+                            else {
+                                var s = document.createElement('script');
+                                s.src = 'https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js';
+                                s.onload = startHls;
+                                s.onerror = function() { if (!triedFallback && fallbackUrl) loadStream(fallbackUrl, true); else v.src = u; };
+                                document.head.appendChild(s);
+                            }
+                        }
+
+                        backBtn.onclick = cleanup;
+                        sel.onchange = function() { box.value = sel.value; loadStream(sel.value, false); };
+                        playBtn.onclick = function() { var u = (box.value||'').trim(); if (u) loadStream(u, false); };
+                        box.onkeydown = function(e) { if (e.key === 'Enter') playBtn.click(); };
+                        copyBtn.onclick = function() { var u = (box.value||'').trim(); if (u && navigator.clipboard) navigator.clipboard.writeText(u).then(function(){ showMsg('Akış adresi kopyalandı!', 1800); }); };
+                        spd.onchange = function() { v.playbackRate = parseFloat(spd.value) || 1; };
+                        pipBtn.onclick = function() { if (document.pictureInPictureElement) document.exitPictureInPicture(); else if (v.requestPictureInPicture) v.requestPictureInPicture().catch(function(){}); };
+                        fsBtn.onclick = function() { if (document.fullscreenElement) document.exitFullscreen(); else v.requestFullscreen().catch(function(){}); };
+                        v.ondblclick = fsBtn.onclick;
+                        root.addEventListener('keydown', function(e) { if (e.key === 'Escape' && !document.fullscreenElement) cleanup(); });
+
+                        loadStream(initialUrl, false);
+                        return 'ok';
+                    } catch(err) {
+                        return 'err:' + err;
+                    }
+                })();
+                """;
+            var res = await WebView.CoreWebView2.ExecuteScriptAsync(script);
+            return res is not null && res.Contains("ok", StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     public void Dispose()

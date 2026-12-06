@@ -2,6 +2,15 @@
 
 ---
 
+## v5.4.3 — Sıfır `127.0.0.1` Yönlendirmesi, Sayfa İçi Doğrudan IPTV Oynatıcı & `1.1.1.1` DoH Yedek Aktarım
+- ▶️ **Gerçek Doğrudan Video Oynatma (`UI/BrowserTab.cs`, `UI/MainForm.cs`):**
+  - Artık **`▶ Aynı Pencerede`** tıklandığında `http://127.0.0.1:<port>/direct` adresine yönlendirme yapılmaz; video doğrudan bulunduğun sekmenin içinde tam ekran sinema katmanı (`#ed-direct-cinema`) olarak **gerçek video URL'sini doğrudan** oynatır (WebView2'nin `1.1.1.1` DoH, çerezleri ve `Referer` bilgisini birebir kullanır). **`← Siteye Dön`** ile 0 ms'de sayfaya dönülür.
+  - **`+Sekme`** seçildiğinde `.mp4`/`.webm` videolar doğrudan kendi gerçek URL'sinde açılır; `.m3u8` yayınları ise `127.0.0.1` göstermeden adres çubuğunda gerçek akış adresini sergiler.
+- 🌐 **`1.1.1.1` DoH + Çerez Destekli Yedek Aktarım (`Services/MediaCastService.cs`):**
+  - Doğrudan oynatma CORS/Referer engeline takılırsa arka planda otomatik olarak `1.1.1.1` DoH çözümlemeli ve tarayıcı çerezlerini (`CookieManager`) aktaran yedek akış devreye girer.
+
+---
+
 ## v5.4.2 — Video Kalite Seçici (`1080p/720p/480p`) & Akıllı Reklam Videosu Filtresi (`< 2 dk`)
 - 🎞️ **Canlı Video Kalite Seçici (`Services/MediaCastService.cs`):**
   - Çoklu kalite barındıran adaptif HLS (`master.m3u8`) akışlarında oynatıcı üst çubuğunda otomatik olarak **`Kalite: Otomatik / 1080p / 720p / 480p`** seçicisi (`hls.levels`) belirir; ayrı MP4/M3U8 kalite dosyaları ise sağ yan panelde kalite etiketiyle (`1080p`, `720p`, `4K`) otomatik listelenir.

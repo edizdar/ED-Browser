@@ -852,10 +852,13 @@ public sealed class LocalLanCastServer : IDisposable
     private CancellationTokenSource? _cts;
     private string _upstreamUrl = string.Empty;
     private string _referer = string.Empty;
+    private string _cookieHeader = string.Empty;
     private string _title = "ED Browser Yayını";
     private volatile byte[]? _tabFrameJpeg;
     private long _frameSeq;
     private List<string> _candidateStreams = new();
+
+    public void SetCookieHeader(string? cookieHeader) => _cookieHeader = cookieHeader ?? string.Empty;
 
     public void SetCandidateStreams(IEnumerable<string> streams)
     {
@@ -1082,18 +1085,19 @@ public sealed class LocalLanCastServer : IDisposable
     }
 
     public string LocalDirectPlayerUrl => Port > 0 ? $"http://127.0.0.1:{Port}/direct" : string.Empty;
+    public string LocalStreamUrl => Port > 0 ? $"http://127.0.0.1:{Port}/stream" : string.Empty;
 
-    private async Task ServeDirectPlayerHtmlAsync(NetworkStream ns, CancellationToken ct)
+    public static string BuildDirectPlayerHtml(string streamUrl, string title, IReadOnlyList<string> candidateStreams, string? fallbackRelayUrl = null)
     {
-        var safeTitle = WebUtility.HtmlEncode(string.IsNullOrWhiteSpace(_title) ? "ED Browser Doğrudan Video Oynatıcı" : _title);
-        var currentUrl = _upstreamUrl ?? string.Empty;
+        var safeTitle = WebUtility.HtmlEncode(string.IsNullOrWhiteSpace(title) ? "ED Browser Doğrudan Video Oynatıcı" : title);
+        var currentUrl = streamUrl ?? string.Empty;
         var safeCurUrl = WebUtility.HtmlEncode(currentUrl);
         var hasVideo = !string.IsNullOrWhiteSpace(currentUrl);
-        var isHls = currentUrl.Contains(".m3u8", StringComparison.OrdinalIgnoreCase) ||
-                    currentUrl.Contains(".m3u", StringComparison.OrdinalIgnoreCase);
+        var urlJs = System.Text.Json.JsonSerializer.Serialize(currentUrl);
+        var fbJs = System.Text.Json.JsonSerializer.Serialize(fallbackRelayUrl ?? string.Empty);
 
         var optsSb = new StringBuilder();
-        var list = _candidateStreams.Count > 0 ? _candidateStreams : (hasVideo ? new List<string> { currentUrl } : new List<string>());
+        var list = candidateStreams.Count > 0 ? candidateStreams : (hasVideo ? new List<string> { currentUrl } : new List<string>());
         foreach (var sUrl in list)
         {
             var kind = StreamSnifferHelper.ClassifyStreamUrl(sUrl) ?? "Video";
@@ -1103,7 +1107,7 @@ public sealed class LocalLanCastServer : IDisposable
         }
         var optsHtml = optsSb.ToString();
 
-        var html = $$"""
+        return $$"""
             <!DOCTYPE html>
             <html lang="tr">
             <head>
@@ -1154,19 +1158,72 @@ public sealed class LocalLanCastServer : IDisposable
                 const sel = document.getElementById('streamSel');
                 const box = document.getElementById('urlBox');
                 const qual = document.getElementById('qual');
-                const hasVideo = {{(hasVideo ? "true" : "false")}};
-                const isHls = {{(isHls ? "true" : "false")}};
+                const initialUrl = {{urlJs}};
+                const fallbackUrl = {{fbJs}};
+                let activeHls = null;
                 function showMsg(t, ms){ msg.textContent = t; msg.style.display = 'block'; if (ms) setTimeout(() => { msg.style.display = 'none'; }, ms); }
-                function goPlay() {
-                  const u = (box.value || '').trim();
-                  if (!u || !/^https?:\/\//i.test(u)) { showMsg('Geçerli bir http/https video adresi girin.', 3000); return; }
-                  location.href = '/switch?u=' + encodeURIComponent(u);
+                function loadStream(u, triedFallback) {
+                  try { if (activeHls) { activeHls.destroy(); activeHls = null; } } catch(_) {}
+                  qual.style.display = 'none';
+                  if (!u || !/^https?:\/\//i.test(u)) { showMsg('Yukarıya bir .m3u8 / .m3u / .mp4 adresi yapıştırıp ▶ Oynat tıkla.', 0); return; }
+                  const isHls = /\.m3u8(\?|$|#)/i.test(u) || /\.m3u(\?|$|#)/i.test(u);
+                  if (!isHls) {
+                    v.onerror = () => {
+                      if (!triedFallback && fallbackUrl && u === initialUrl) {
+                        showMsg('Doğrudan akış engellendi — 1.1.1.1 yedek aktarım deneniyor…', 2500);
+                        loadStream(fallbackUrl, true);
+                      }
+                    };
+                    v.src = u;
+                    v.play().catch(()=>{});
+                    return;
+                  }
+                  if (v.canPlayType('application/vnd.apple.mpegurl')) { v.src = u; v.play().catch(()=>{}); return; }
+                  const startHls = () => {
+                    if (!window.Hls || !Hls.isSupported()) { v.src = u; return; }
+                    const h = new Hls({ enableWorker: true, lowLatencyMode: false });
+                    activeHls = h;
+                    h.loadSource(u);
+                    h.attachMedia(v);
+                    h.on(Hls.Events.MANIFEST_PARSED, () => {
+                      if (h.levels && h.levels.length > 1 && qual) {
+                        qual.innerHTML = '<option value="-1">Kalite: Otomatik</option>';
+                        h.levels.forEach((lv, idx) => {
+                          const o = document.createElement('option');
+                          o.value = String(idx);
+                          o.textContent = 'Kalite: ' + (lv.height ? (lv.height + 'p') : (Math.round((lv.bitrate || 0) / 1000) + ' kbps'));
+                          qual.appendChild(o);
+                        });
+                        qual.style.display = 'inline-block';
+                        qual.onchange = () => { h.currentLevel = parseInt(qual.value, 10); };
+                      }
+                      v.play().catch(()=>{});
+                    });
+                    h.on(Hls.Events.ERROR, (_, d) => {
+                      if (d && d.fatal) {
+                        if (!triedFallback && fallbackUrl && u === initialUrl) {
+                          showMsg('CORS engeli — 1.1.1.1 yedek aktarım başlatılıyor…', 2500);
+                          loadStream(fallbackUrl, true);
+                        } else {
+                          showMsg('HLS akış hatası: ' + (d.details || 'hata'), 0);
+                        }
+                      }
+                    });
+                  };
+                  if (window.Hls) startHls();
+                  else {
+                    const s = document.createElement('script');
+                    s.src = 'https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js';
+                    s.onload = startHls;
+                    s.onerror = () => { if (!triedFallback && fallbackUrl) loadStream(fallbackUrl, true); else v.src = u; };
+                    document.head.appendChild(s);
+                  }
                 }
                 document.getElementById('backBtn').onclick = () => { history.back(); };
                 if (sel && sel.options.length === 0) sel.style.display = 'none';
-                sel.onchange = () => { box.value = sel.value; goPlay(); };
-                document.getElementById('playBtn').onclick = goPlay;
-                box.addEventListener('keydown', e => { if (e.key === 'Enter') goPlay(); });
+                sel.onchange = () => { box.value = sel.value; loadStream(sel.value, false); };
+                document.getElementById('playBtn').onclick = () => loadStream((box.value || '').trim(), false);
+                box.addEventListener('keydown', e => { if (e.key === 'Enter') loadStream((box.value || '').trim(), false); });
                 document.getElementById('copyBtn').onclick = () => {
                   const u = (box.value || '').trim();
                   if (u && navigator.clipboard) navigator.clipboard.writeText(u).then(() => showMsg('Akış adresi panoya kopyalandı!', 2200));
@@ -1183,49 +1240,16 @@ public sealed class LocalLanCastServer : IDisposable
                   else if (e.key === 'f' || e.key === 'F') { if (document.fullscreenElement) document.exitFullscreen(); else v.requestFullscreen().catch(()=>{}); }
                   else if (e.key === 'm' || e.key === 'M') { v.muted = !v.muted; }
                 });
-                if (!hasVideo) {
-                  showMsg('Yukarıya bir .m3u8 / .m3u / .mp4 adresi yapıştırıp ▶ Oynat butonuna bas.', 0);
-                } else if (isHls) {
-                  if (v.canPlayType('application/vnd.apple.mpegurl')) {
-                    v.src = '/stream';
-                  } else {
-                    const s = document.createElement('script');
-                    s.src = 'https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js';
-                    s.onload = () => {
-                      if (window.Hls && Hls.isSupported()) {
-                        const h = new Hls({ enableWorker: true, lowLatencyMode: false });
-                        h.loadSource('/stream');
-                        h.attachMedia(v);
-                        h.on(Hls.Events.MANIFEST_PARSED, () => {
-                          if (h.levels && h.levels.length > 1 && qual) {
-                            qual.innerHTML = '<option value="-1">Kalite: Otomatik</option>';
-                            h.levels.forEach((lv, idx) => {
-                              const o = document.createElement('option');
-                              o.value = String(idx);
-                              const label = lv.height ? (lv.height + 'p') : (Math.round((lv.bitrate || 0) / 1000) + ' kbps');
-                              o.textContent = 'Kalite: ' + label;
-                              qual.appendChild(o);
-                            });
-                            qual.style.display = 'inline-block';
-                            qual.onchange = () => { h.currentLevel = parseInt(qual.value, 10); };
-                          }
-                          v.play().catch(()=>{});
-                        });
-                        h.on(Hls.Events.ERROR, (_, d) => { if (d.fatal) showMsg('HLS akış hatası: ' + d.details, 0); });
-                      } else { v.src = '/stream'; }
-                    };
-                    s.onerror = () => { v.src = '/stream'; };
-                    document.head.appendChild(s);
-                  }
-                } else {
-                  v.src = '/stream';
-                  v.play().catch(()=>{});
-                }
+                loadStream(initialUrl, false);
               </script>
             </body>
             </html>
             """;
+    }
 
+    private async Task ServeDirectPlayerHtmlAsync(NetworkStream ns, CancellationToken ct)
+    {
+        var html = BuildDirectPlayerHtml(_upstreamUrl, _title, _candidateStreams, "/stream");
         var body = Encoding.UTF8.GetBytes(html);
         var hdr = Encoding.ASCII.GetBytes(
             $"HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {body.Length}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n");
@@ -1244,11 +1268,16 @@ public sealed class LocalLanCastServer : IDisposable
             return;
         }
 
-        using var http = new HttpClient { Timeout = TimeSpan.FromMinutes(30) };
+        using var http = StreamSnifferHelper.CreateDohHttpClient(TimeSpan.FromMinutes(30));
         using var req = new HttpRequestMessage(headOnly ? HttpMethod.Head : HttpMethod.Get, targetUrl);
         req.Headers.UserAgent.ParseAdd("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36");
         if (!string.IsNullOrWhiteSpace(_referer) && Uri.TryCreate(_referer, UriKind.Absolute, out var refUri))
+        {
             req.Headers.Referrer = refUri;
+            req.Headers.TryAddWithoutValidation("Origin", $"{refUri.Scheme}://{refUri.Authority}");
+        }
+        if (!string.IsNullOrWhiteSpace(_cookieHeader))
+            req.Headers.TryAddWithoutValidation("Cookie", _cookieHeader);
         if (!string.IsNullOrWhiteSpace(rangeHeader))
             req.Headers.TryAddWithoutValidation("Range", rangeHeader);
 
@@ -1370,6 +1399,78 @@ public static class StreamSnifferHelper
 {
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, StreamProbeInfo> _probeCache =
         new(StringComparer.OrdinalIgnoreCase);
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, IPAddress[]> _dohCache =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Creates an HttpClient that resolves hostnames via Cloudflare 1.1.1.1 DoH first
+    /// (bypassing ISP DNS poisoning) before falling back to system DNS.
+    /// </summary>
+    public static HttpClient CreateDohHttpClient(TimeSpan timeout)
+    {
+        var handler = new SocketsHttpHandler
+        {
+            AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate,
+            ConnectCallback = async (ctx, ct) =>
+            {
+                var host = ctx.DnsEndPoint.Host;
+                IPAddress[]? ips = null;
+                if (IPAddress.TryParse(host, out var literal))
+                    ips = new[] { literal };
+                else if (!_dohCache.TryGetValue(host, out ips))
+                {
+                    ips = await ResolveVia1111DoHAsync(host, ct).ConfigureAwait(false);
+                    if (ips is { Length: > 0 })
+                        _dohCache[host] = ips;
+                }
+
+                if (ips is null || ips.Length == 0)
+                    ips = await Dns.GetHostAddressesAsync(host, ct).ConfigureAwait(false);
+
+                var sock = new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+                try
+                {
+                    await sock.ConnectAsync(ips, ctx.DnsEndPoint.Port, ct).ConfigureAwait(false);
+                    return new NetworkStream(sock, ownsSocket: true);
+                }
+                catch
+                {
+                    sock.Dispose();
+                    throw;
+                }
+            }
+        };
+        return new HttpClient(handler) { Timeout = timeout };
+    }
+
+    private static async Task<IPAddress[]?> ResolveVia1111DoHAsync(string host, CancellationToken ct)
+    {
+        try
+        {
+            using var dohClient = new HttpClient { Timeout = TimeSpan.FromSeconds(3) };
+            using var req = new HttpRequestMessage(HttpMethod.Get, $"https://1.1.1.1/dns-query?name={Uri.EscapeDataString(host)}&type=A");
+            req.Headers.TryAddWithoutValidation("Accept", "application/dns-json");
+            using var resp = await dohClient.SendAsync(req, ct).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode) return null;
+            var json = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            using var doc = System.Text.Json.JsonDocument.Parse(json);
+            if (!doc.RootElement.TryGetProperty("Answer", out var ans) || ans.ValueKind != System.Text.Json.JsonValueKind.Array)
+                return null;
+            var list = new List<IPAddress>();
+            foreach (var item in ans.EnumerateArray())
+            {
+                if (item.TryGetProperty("type", out var tp) && tp.GetInt32() == 1 &&
+                    item.TryGetProperty("data", out var d) && IPAddress.TryParse(d.GetString(), out var ip))
+                    list.Add(ip);
+            }
+            return list.Count > 0 ? list.ToArray() : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
 
     private static readonly string[] AdVideoUrlMarkers =
     {
@@ -1544,7 +1645,7 @@ public static class StreamSnifferHelper
 
         try
         {
-            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(4) };
+            using var http = CreateDohHttpClient(TimeSpan.FromSeconds(4));
             using var req = new HttpRequestMessage(HttpMethod.Get, url);
             req.Headers.UserAgent.ParseAdd("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36");
             if (!string.IsNullOrWhiteSpace(referer) && Uri.TryCreate(referer, UriKind.Absolute, out var refUri))
