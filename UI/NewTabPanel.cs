@@ -75,7 +75,7 @@ public sealed class NewTabPanel : Panel
 
         _subLabel = new Label
         {
-            Text = "Geliştirici: Erol Dizdar  •  Ultra Düşük RAM Sürümü (v5.3.5)",
+            Text = "Geliştirici: Erol Dizdar  •  Ultra Düşük RAM Sürümü (v5.4.0)",
             Font = new Font("Segoe UI", 9.5f),
             AutoSize = false,
             Size = new Size(680, 24),

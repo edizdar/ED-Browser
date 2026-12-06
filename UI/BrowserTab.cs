@@ -54,8 +54,12 @@ public sealed class BrowserTab : IDisposable
     private DateTime _lastLegitLinkUtc = DateTime.MinValue;
     private string _lastLegitLinkHref = string.Empty;
 
+    public int DetectedMediaCount { get { lock (_detectedMediaStreams) return _detectedMediaStreams.Count; } }
+    public string? LatestDetectedMediaUrl { get { lock (_detectedMediaStreams) return _detectedMediaStreams.Count > 0 ? _detectedMediaStreams[0] : null; } }
+
     public event Action<BrowserTab>? StateChanged;
     public event Action<BrowserTab, bool>? FullscreenRequested;
+    public event Action<BrowserTab, string>? MediaStreamDetected;
     public event Action<BrowserTab, string>? OpenNewTabRequested;
     public event Action<BrowserTab, string>? UrlNavigated;
     public event Action<BrowserTab, DownloadRecord>? DownloadStarted;
@@ -691,18 +695,22 @@ public sealed class BrowserTab : IDisposable
             return;
         }
 
-        // Capture direct media stream URLs (.m3u8, .mp4, .webm, etc.) for lossless TV/Android Cast
-        if (IsCastableMediaUrl(reqUrl, e.ResourceContext))
+        // Capture direct media stream URLs (.m3u8, .m3u, .mpd, .mp4, .webm) for Direct Video Player & TV Cast
+        if (IsCastableMediaUrl(reqUrl, e.ResourceContext) || StreamSnifferHelper.ClassifyStreamUrl(reqUrl) is not null)
         {
+            bool added = false;
             lock (_detectedMediaStreams)
             {
                 if (!_detectedMediaStreams.Contains(reqUrl, StringComparer.OrdinalIgnoreCase))
                 {
                     _detectedMediaStreams.Insert(0, reqUrl);
-                    if (_detectedMediaStreams.Count > 12)
+                    if (_detectedMediaStreams.Count > 16)
                         _detectedMediaStreams.RemoveAt(_detectedMediaStreams.Count - 1);
+                    added = true;
                 }
             }
+            if (added)
+                MediaStreamDetected?.Invoke(this, reqUrl);
         }
     }
 

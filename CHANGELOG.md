@@ -2,6 +2,17 @@
 
 ---
 
+## v5.4.0 — Doğrudan Video Akışı Yakalayıcı (`M3U8` / `M3U` / `MP4` / `MPD`) & Reklamsız Doğrudan Oynatıcı
+- 🎬 **Otomatik Video Akışı Yakalayıcı & Üst Bildirim Çubuğu (`Services/MediaCastService.cs`, `UI/BrowserTab.cs`, `UI/MainForm.cs`):**
+  - DizdarTvBrowser'daki `StreamSniffer` mantığıyla herhangi bir web sitesindeki `.m3u8` (HLS), `.m3u` (IPTV), `.mp4`, `.webm`, `.mkv` ve `.mpd` akışları arka planda otomatik yakalanır.
+  - Video yakalandığında sayfa üstünde ince **`🎬 Video akışı yakalandı → [▶ Reklamsız Doğrudan Oynat] [📋 Adresi Kopyala]`** çubuğu belirir — ister sitedeki oynatıcıyı kullan, ister tek tıkla sıfır reklamlı doğrudan oynatıcıya geç!
+- ▶️ **Reklamsız Doğrudan Video Oynatıcı (`UI/DirectStreamPlayerDialog.cs`, `Services/MediaCastService.cs`):**
+  - `LocalLanCastServer` içine **HLS `.m3u8` göreceli segment yeniden yazıcı + `Referer` aktarımlı `/proxy?u=...`** eklendi; korumalı `.m3u8` / `.mp4` yayınları `403` veya CORS hatası olmadan oynar.
+  - Sürüklenebilir ayrı pencerede `HLS.js` + yerel HTML5 oynatıcı, hız seçici (`0.5x–2.0x`), PiP, klavye kısayolları (`Space`, `←/→`, `F`, `M`), kenarlıksız tam ekran (`F11`/`ESC`), tek tık **Adresi Kopyala (VLC/PotPlayer)** ve **TV'ye Yayınla** butonları yer alır.
+  - `⋮` menüsünden ve `Ctrl+K` Komut Paletinden istenilen zaman açılıp manuel `.m3u8` / `.mp4` linki de yapıştırılabilir.
+
+---
+
 ## v5.3.5 — Video Oynatıcı Üstü "Close and play" Reklam Katmanı Kapatma & Oynatma Düzeltmesi
 - ▶️ **Video Oynatıcı Üstü Reklam Katmanı Kapatma (`UI/BrowserTab.cs`):**
   - Video oynatıcıların üzerinde çıkan *"Close and play" / "Reklamı Kapat" / "Skip Ad"* katmanlarına tıklandığında reklam sekmesi açılmadan katman otomatik gizlenir ve alttaki `<video>` doğrudan oynatılmaya başlar.

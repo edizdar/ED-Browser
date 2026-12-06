@@ -937,8 +937,16 @@ public sealed class LocalLanCastServer : IDisposable
                     await ServeMjpegStreamAsync(ns, ct).ConfigureAwait(false);
                 else if (path.StartsWith("/tab.jpg", StringComparison.OrdinalIgnoreCase))
                     await ServeTabFrameAsync(ns, ct).ConfigureAwait(false);
+                else if (path.StartsWith("/proxy", StringComparison.OrdinalIgnoreCase))
+                {
+                    var qIdx = path.IndexOf("u=", StringComparison.OrdinalIgnoreCase);
+                    var target = qIdx >= 0 ? Uri.UnescapeDataString(path[(qIdx + 2)..]) : string.Empty;
+                    await ServeStreamRelayAsync(ns, method == "HEAD", rangeHeader, ct, target).ConfigureAwait(false);
+                }
                 else if (path.StartsWith("/stream", StringComparison.OrdinalIgnoreCase))
-                    await ServeStreamRelayAsync(ns, method == "HEAD", rangeHeader, ct).ConfigureAwait(false);
+                    await ServeStreamRelayAsync(ns, method == "HEAD", rangeHeader, ct, null).ConfigureAwait(false);
+                else if (path.StartsWith("/direct", StringComparison.OrdinalIgnoreCase))
+                    await ServeDirectPlayerHtmlAsync(ns, ct).ConfigureAwait(false);
                 else
                     await ServeMiniPlayerHtmlAsync(ns, ct).ConfigureAwait(false);
             }
@@ -1053,9 +1061,100 @@ public sealed class LocalLanCastServer : IDisposable
         await ns.FlushAsync(ct).ConfigureAwait(false);
     }
 
-    private async Task ServeStreamRelayAsync(NetworkStream ns, bool headOnly, string? rangeHeader, CancellationToken ct)
+    public string LocalDirectPlayerUrl => Port > 0 ? $"http://127.0.0.1:{Port}/direct" : string.Empty;
+
+    private async Task ServeDirectPlayerHtmlAsync(NetworkStream ns, CancellationToken ct)
     {
-        if (string.IsNullOrWhiteSpace(_upstreamUrl))
+        var safeTitle = WebUtility.HtmlEncode(string.IsNullOrWhiteSpace(_title) ? "ED Browser Doğrudan Video Oynatıcı" : _title);
+        var isHls = _upstreamUrl.Contains(".m3u8", StringComparison.OrdinalIgnoreCase) ||
+                    _upstreamUrl.Contains(".m3u", StringComparison.OrdinalIgnoreCase);
+        var html = $$"""
+            <!DOCTYPE html>
+            <html lang="tr">
+            <head>
+              <meta charset="utf-8" />
+              <meta name="viewport" content="width=device-width,initial-scale=1" />
+              <title>{{safeTitle}}</title>
+              <style>
+                html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hidden;font-family:system-ui,Segoe UI,sans-serif;}
+                video{width:100vw;height:100vh;background:#000;outline:none;}
+                #hud{position:fixed;top:12px;right:14px;display:flex;gap:6px;z-index:10;opacity:0;transition:opacity .2s;}
+                body:hover #hud{opacity:1;}
+                .pill{background:rgba(15,23,42,.82);color:#e2e8f0;border:1px solid rgba(148,163,184,.35);border-radius:8px;padding:5px 10px;font-size:12px;font-weight:600;cursor:pointer;}
+                .pill:hover{background:rgba(56,189,248,.25);border-color:#38bdf8;}
+                #err{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:rgba(127,29,29,.92);color:#fecaca;padding:8px 16px;border-radius:8px;font-size:13px;display:none;}
+              </style>
+            </head>
+            <body>
+              <div id="hud">
+                <select id="spd" class="pill" title="Oynatma Hızı">
+                  <option value="0.5">0.5x</option>
+                  <option value="0.75">0.75x</option>
+                  <option value="1" selected>1.0x</option>
+                  <option value="1.25">1.25x</option>
+                  <option value="1.5">1.5x</option>
+                  <option value="2">2.0x</option>
+                </select>
+                <button id="pip" class="pill" title="Pencere İçinde Pencere">PiP</button>
+                <button id="fs" class="pill" title="Tam Ekran (F)">⛶ Tam Ekran</button>
+              </div>
+              <video id="v" controls autoplay playsinline></video>
+              <div id="err"></div>
+              <script>
+                const v = document.getElementById('v');
+                const err = document.getElementById('err');
+                const isHls = {{(isHls ? "true" : "false")}};
+                function showErr(m){ err.textContent = m; err.style.display = 'block'; }
+                document.getElementById('spd').onchange = e => { v.playbackRate = parseFloat(e.target.value) || 1; };
+                document.getElementById('pip').onclick = () => { if (document.pictureInPictureElement) document.exitPictureInPicture(); else if (v.requestPictureInPicture) v.requestPictureInPicture().catch(()=>{}); };
+                document.getElementById('fs').onclick = () => { if (document.fullscreenElement) document.exitFullscreen(); else v.requestFullscreen().catch(()=>{}); };
+                v.ondblclick = () => { if (document.fullscreenElement) document.exitFullscreen(); else v.requestFullscreen().catch(()=>{}); };
+                document.addEventListener('keydown', e => {
+                  if (e.code === 'Space') { e.preventDefault(); v.paused ? v.play() : v.pause(); }
+                  else if (e.code === 'ArrowRight') { v.currentTime = Math.min(v.duration || 1e9, v.currentTime + 10); }
+                  else if (e.code === 'ArrowLeft') { v.currentTime = Math.max(0, v.currentTime - 10); }
+                  else if (e.key === 'f' || e.key === 'F') { if (document.fullscreenElement) document.exitFullscreen(); else v.requestFullscreen().catch(()=>{}); }
+                  else if (e.key === 'm' || e.key === 'M') { v.muted = !v.muted; }
+                });
+                if (isHls) {
+                  if (v.canPlayType('application/vnd.apple.mpegurl')) {
+                    v.src = '/stream';
+                  } else {
+                    const s = document.createElement('script');
+                    s.src = 'https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js';
+                    s.onload = () => {
+                      if (window.Hls && Hls.isSupported()) {
+                        const h = new Hls({ enableWorker: true, lowLatencyMode: false });
+                        h.loadSource('/stream');
+                        h.attachMedia(v);
+                        h.on(Hls.Events.MANIFEST_PARSED, () => v.play().catch(()=>{}));
+                        h.on(Hls.Events.ERROR, (_, d) => { if (d.fatal) showErr('HLS akış hatası: ' + d.details); });
+                      } else { v.src = '/stream'; }
+                    };
+                    s.onerror = () => { v.src = '/stream'; };
+                    document.head.appendChild(s);
+                  }
+                } else {
+                  v.src = '/stream';
+                  v.play().catch(()=>{});
+                }
+              </script>
+            </body>
+            </html>
+            """;
+
+        var body = Encoding.UTF8.GetBytes(html);
+        var hdr = Encoding.ASCII.GetBytes(
+            $"HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {body.Length}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n");
+        await ns.WriteAsync(hdr, ct).ConfigureAwait(false);
+        await ns.WriteAsync(body, ct).ConfigureAwait(false);
+        await ns.FlushAsync(ct).ConfigureAwait(false);
+    }
+
+    private async Task ServeStreamRelayAsync(NetworkStream ns, bool headOnly, string? rangeHeader, CancellationToken ct, string? explicitTargetUrl = null)
+    {
+        var targetUrl = string.IsNullOrWhiteSpace(explicitTargetUrl) ? _upstreamUrl : explicitTargetUrl;
+        if (string.IsNullOrWhiteSpace(targetUrl))
         {
             var err = Encoding.ASCII.GetBytes("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
             await ns.WriteAsync(err, ct).ConfigureAwait(false);
@@ -1063,7 +1162,7 @@ public sealed class LocalLanCastServer : IDisposable
         }
 
         using var http = new HttpClient { Timeout = TimeSpan.FromMinutes(30) };
-        using var req = new HttpRequestMessage(headOnly ? HttpMethod.Head : HttpMethod.Get, _upstreamUrl);
+        using var req = new HttpRequestMessage(headOnly ? HttpMethod.Head : HttpMethod.Get, targetUrl);
         req.Headers.UserAgent.ParseAdd("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36");
         if (!string.IsNullOrWhiteSpace(_referer) && Uri.TryCreate(_referer, UriKind.Absolute, out var refUri))
             req.Headers.Referrer = refUri;
@@ -1071,9 +1170,26 @@ public sealed class LocalLanCastServer : IDisposable
             req.Headers.TryAddWithoutValidation("Range", rangeHeader);
 
         using var resp = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        var contentType = resp.Content.Headers.ContentType?.ToString() ?? MediaCastService.InferMimeType(targetUrl);
+        bool isM3u8 = !headOnly && resp.IsSuccessStatusCode &&
+                      (contentType.Contains("mpegurl", StringComparison.OrdinalIgnoreCase) ||
+                       targetUrl.Contains(".m3u8", StringComparison.OrdinalIgnoreCase));
+
+        if (isM3u8)
+        {
+            var rawPlaylist = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            var rewritten = RewriteHlsPlaylist(rawPlaylist, resp.RequestMessage?.RequestUri ?? new Uri(targetUrl));
+            var bytes = Encoding.UTF8.GetBytes(rewritten);
+            var hdr = Encoding.ASCII.GetBytes(
+                $"HTTP/1.1 200 OK\r\nContent-Type: application/vnd.apple.mpegurl; charset=utf-8\r\nContent-Length: {bytes.Length}\r\nAccess-Control-Allow-Origin: *\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n");
+            await ns.WriteAsync(hdr, ct).ConfigureAwait(false);
+            await ns.WriteAsync(bytes, ct).ConfigureAwait(false);
+            await ns.FlushAsync(ct).ConfigureAwait(false);
+            return;
+        }
+
         var sb = new StringBuilder();
         sb.Append($"HTTP/1.1 {(int)resp.StatusCode} {resp.ReasonPhrase ?? "OK"}\r\n");
-        var contentType = resp.Content.Headers.ContentType?.ToString() ?? MediaCastService.InferMimeType(_upstreamUrl);
         sb.Append($"Content-Type: {contentType}\r\n");
         sb.Append("Accept-Ranges: bytes\r\n");
         sb.Append("Access-Control-Allow-Origin: *\r\n");
@@ -1092,6 +1208,41 @@ public sealed class LocalLanCastServer : IDisposable
         await ns.FlushAsync(ct).ConfigureAwait(false);
     }
 
+    public static string RewriteHlsPlaylist(string content, Uri baseUri)
+    {
+        var sb = new StringBuilder(content.Length + 512);
+        using var sr = new StringReader(content);
+        string? line;
+        while ((line = sr.ReadLine()) is not null)
+        {
+            var trimmed = line.Trim();
+            if (trimmed.Length == 0)
+            {
+                sb.AppendLine();
+                continue;
+            }
+            if (trimmed.StartsWith("#", StringComparison.Ordinal))
+            {
+                // Rewrite URI="..." inside #EXT-X-KEY / #EXT-X-MEDIA / #EXT-X-MAP
+                var rewrittenTag = System.Text.RegularExpressions.Regex.Replace(
+                    line,
+                    @"URI=""([^""]+)""",
+                    m =>
+                    {
+                        var abs = Uri.TryCreate(baseUri, m.Groups[1].Value, out var u) ? u.AbsoluteUri : m.Groups[1].Value;
+                        return $"URI=\"/proxy?u={Uri.EscapeDataString(abs)}\"";
+                    });
+                sb.AppendLine(rewrittenTag);
+            }
+            else
+            {
+                var abs = Uri.TryCreate(baseUri, trimmed, out var u) ? u.AbsoluteUri : trimmed;
+                sb.AppendLine($"/proxy?u={Uri.EscapeDataString(abs)}");
+            }
+        }
+        return sb.ToString();
+    }
+
     public void Dispose()
     {
         try { _cts?.Cancel(); } catch { }
@@ -1100,5 +1251,39 @@ public sealed class LocalLanCastServer : IDisposable
         _listener = null;
         _cts = null;
         Port = 0;
+    }
+}
+
+/// <summary>
+/// Stream classifier inspired by DizdarTvBrowser's StreamSniffer — detects playable
+/// HLS (.m3u8), IPTV (.m3u), DASH (.mpd), MP4, WebM, MKV streams while filtering out
+/// static assets and ad trackers.
+/// </summary>
+public static class StreamSnifferHelper
+{
+    public static string? ClassifyStreamUrl(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url) || !url.StartsWith("http", StringComparison.OrdinalIgnoreCase))
+            return null;
+
+        var lower = url.ToLowerInvariant();
+        var cleanPath = lower.Split('?', '#')[0];
+        if (cleanPath.EndsWith(".js") || cleanPath.EndsWith(".css") || cleanPath.EndsWith(".png") ||
+            cleanPath.EndsWith(".jpg") || cleanPath.EndsWith(".jpeg") || cleanPath.EndsWith(".webp") ||
+            cleanPath.EndsWith(".svg") || cleanPath.EndsWith(".woff2") || cleanPath.EndsWith(".ico") ||
+            cleanPath.EndsWith(".gif"))
+            return null;
+
+        if (cleanPath.EndsWith(".m3u8") || lower.Contains(".m3u8?") || lower.Contains("master.m3u8") || lower.Contains("playlist.m3u8"))
+            return "HLS (M3U8)";
+        if (cleanPath.EndsWith(".m3u") || lower.Contains(".m3u?") || lower.Contains("type=m3u"))
+            return "IPTV (M3U)";
+        if (cleanPath.EndsWith(".mpd") || lower.Contains(".mpd?"))
+            return "DASH (MPD)";
+        if (cleanPath.EndsWith(".mp4") || lower.Contains(".mp4?"))
+            return "MP4 Video";
+        if (cleanPath.EndsWith(".mkv") || cleanPath.EndsWith(".webm"))
+            return "Video";
+        return null;
     }
 }

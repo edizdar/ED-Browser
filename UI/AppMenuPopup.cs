@@ -7,7 +7,7 @@ namespace EDBrowser.UI;
 
 public sealed class AppMenuState
 {
-    public string Version { get; init; } = "5.3.5";
+    public string Version { get; init; } = "5.4.0";
     public long TotalRamMb { get; init; }
     public bool IsDarkTheme { get; init; } = true;
     public bool AdBlockEnabled { get; init; } = true;
@@ -62,6 +62,7 @@ public sealed class AppMenuState
     public Action? ExportMarkdown { get; init; }
     public Action? ShowQrCode { get; init; }
     public Action? OpenCastToTv { get; init; }
+    public Action? OpenDirectPlayer { get; init; }
     public Action? OpenMediaBoost { get; init; }
     public Action? ToggleForceDarkSite { get; init; }
     public Action? ToggleMobileMode { get; init; }
@@ -218,6 +219,7 @@ public sealed class AppMenuPopup : Form
         y = AddActionRow(y, VectorIcon.Download, "İndirilenler", "Ctrl+Shift+J", true, _state.OpenDownloads);
         y = AddActionRow(y, VectorIcon.Puzzle, "Eklentiler ve Mağaza", "Ctrl+Shift+E", true, _state.OpenExtensions);
         y = AddActionRow(y, VectorIcon.Cast, "TV'ye / Android'e Yayınla", "Ctrl+Shift+U", true, _state.OpenCastToTv);
+        y = AddActionRow(y, VectorIcon.Globe, "Doğrudan Video Oynatıcı (M3U8 / MP4)", "", true, _state.OpenDirectPlayer);
         y = AddSeparator(y);
 
         // 3. Inline Zoom + Fullscreen
