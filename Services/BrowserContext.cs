@@ -290,7 +290,7 @@ public sealed class BrowserContext
             "--disable-domain-reliability",
             "--disable-breakpad",
             "--no-first-run",
-            "--disable-features=OptimizationHints,MediaRouter,msEdgeShoppingAssist,msEdgeTelemetry",
+            "--disable-features=OptimizationHints,MediaRouter,msEdgeShoppingAssist,msEdgeTelemetry,EncryptedClientHello",
             "--js-flags=--max-old-space-size=384"
         };
 

@@ -1,6 +1,6 @@
 <div align="center">
   <img src="Assets/edbrowser.png" width="88" alt="ED Browser Logo" />
-  <h1>ED Browser v5.3.1</h1>
+  <h1>ED Browser v5.3.2</h1>
   <p>
     <strong>Reklam yok, izleme yok, telemetri yok, gereksiz RAM tüketimi yok.</strong><br/>
     Chromium (Edge WebView2) motoruyla tam web uyumlu; <strong>Yeniden Başlatmasız Anlık VPN + Kill Switch + Otomatik Failover</strong>,
@@ -11,7 +11,7 @@
     <strong>Çoklu Kullanıcı Profili</strong>, <strong>Okuyucu Modu</strong>, <strong>PiP</strong> ve <strong>Görev Yöneticisi</strong> sunan açık kaynak Windows tarayıcısı.
   </p>
 
-  [![Sürüm](https://img.shields.io/badge/S%C3%BCr%C3%BCm-v5.3.1-38bdf8?style=flat-square)](https://github.com/edizdar/ED-Browser/releases/latest)
+  [![Sürüm](https://img.shields.io/badge/S%C3%BCr%C3%BCm-v5.3.2-38bdf8?style=flat-square)](https://github.com/edizdar/ED-Browser/releases/latest)
   [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20(x64)-818cf8?style=flat-square)](https://github.com/edizdar/ED-Browser/releases)
   [![Gizlilik](https://img.shields.io/badge/Telemetri-S%C4%B1f%C4%B1r%20(PRIVACY.md)-34d399?style=flat-square)](PRIVACY.md)
   [![Web](https://img.shields.io/badge/Web%20Sayfas%C4%B1-eroldizdar.tr-f59e0b?style=flat-square)](https://www.eroldizdar.tr/p/ed-browser.html)
@@ -26,8 +26,8 @@
 
 | Sürüm | Dosya | Boyut | Açıklama |
 | :--- | :--- | :--- | :--- |
-| 🛠️ **Kurulum Sürümü (Önerilen)** | `ED.Browser.Setup.5.3.1.exe` | **~4,08 MB** | Kurulum sihirbazı, uygulama simgesi, Masaüstü & Başlat Menüsü kısayolları, Windows Programlar listesi ve `Uninstall.exe` içerir. Profil verileri `%LOCALAPPDATA%\EDBrowser4` altında saklanır. |
-| 🎒 **Taşınabilir (Portable) Sürüm** | `ED.Browser.5.3.1.Portable.exe` | **~3,09 MB** | Kurulum gerektirmez, USB veya herhangi bir klasörden çalışır. Tüm veriler yanındaki `EDBrowserData` klasöründe tutulur. |
+| 🛠️ **Kurulum Sürümü (Önerilen)** | `ED.Browser.Setup.5.3.2.exe` | **~4,08 MB** | Kurulum sihirbazı, uygulama simgesi, Masaüstü & Başlat Menüsü kısayolları, Windows Programlar listesi ve `Uninstall.exe` içerir. Profil verileri `%LOCALAPPDATA%\EDBrowser4` altında saklanır. |
+| 🎒 **Taşınabilir (Portable) Sürüm** | `ED.Browser.5.3.2.Portable.exe` | **~3,09 MB** | Kurulum gerektirmez, USB veya herhangi bir klasörden çalışır. Tüm veriler yanındaki `EDBrowserData` klasöründe tutulur. |
 
 > **Önkoşul:** Windows 10/11'de yerleşik **Microsoft Edge WebView2** ve **.NET 10 Desktop Runtime (x64)** kullanır.
 
@@ -62,9 +62,9 @@ Yeni **"ED"** küre amblemi, adres çubuğu yanında **`VPN`** rozeti, **Okuyucu
 
 ---
 
-## ⚡ v3.1.8 (Electron) vs v5.3.1 (WinForms + WebView2) Karşılaştırması
+## ⚡ v3.1.8 (Electron) vs v5.3.2 (WinForms + WebView2) Karşılaştırması
 
-| Ölçüt | ED Browser v3.1.8 (Electron) | ED Browser v5.3.1 (WinForms + WebView2) |
+| Ölçüt | ED Browser v3.1.8 (Electron) | ED Browser v5.3.2 (WinForms + WebView2) |
 | :--- | :--- | :--- |
 | **Taşınabilir `.exe` Boyutu** | 72,67 MB | **~2,88 MB** (**%96,0 daha küçük**) |
 | **Kurulum `.exe` Boyutu** | 73,00 MB | **~3,87 MB** (**%94,7 daha küçük**) |

@@ -2,6 +2,12 @@
 
 ---
 
+## v5.3.2 — `ERR_ECH_FALLBACK_CERTIFICATE_INVALID` Kesin Çözümü (Cloudflare ECH Uyumluluğu)
+- 🔐 **Encrypted Client Hello (`EncryptedClientHello`) Kapatıldı (`Services/BrowserContext.cs`):**
+  - Özel DNS (`1.1.1.1`) açıkken Cloudflare arkasındaki sitelerde İSS/DPI müdahalesi nedeniyle oluşan **`ERR_ECH_FALLBACK_CERTIFICATE_INVALID`** hatası `--disable-features=...,EncryptedClientHello` ile giderildi; siteler standart TLS 1.3 üzerinden sorunsuz açılır.
+
+---
+
 ## v5.3.1 — `ERR_QUIC_PROTOCOL_ERROR` Kesin Çözümü & Hızlı Sayfa Açılışı
 - ⚡ **QUIC (UDP 443) Zaman Aşımı & Hata Düzeltmesi (`Services/BrowserContext.cs`):**
   - İSS ağlarında UDP 443 (QUIC / HTTP/3) paketlerinin engellenmesi veya geciktirilmesi nedeniyle hem **`ERR_QUIC_PROTOCOL_ERROR`** hatasına hem de site + `one.one.one.one` DoH açılışlarının yavaşlamasına yol açan sorun `--disable-quic` ile kökten çözüldü; tüm bağlantılar anında kararlı HTTP/2 TCP üzerinden kurulur.
