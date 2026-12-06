@@ -2,6 +2,13 @@
 
 ---
 
+## v5.3.5 — Video Oynatıcı Üstü "Close and play" Reklam Katmanı Kapatma & Oynatma Düzeltmesi
+- ▶️ **Video Oynatıcı Üstü Reklam Katmanı Kapatma (`UI/BrowserTab.cs`):**
+  - Video oynatıcıların üzerinde çıkan *"Close and play" / "Reklamı Kapat" / "Skip Ad"* katmanlarına tıklandığında reklam sekmesi açılmadan katman otomatik gizlenir ve alttaki `<video>` doğrudan oynatılmaya başlar.
+  - Popunder açmak için `window.open(...)` kontrolü yapan oynatıcılara reklam açmadan sahte başarı nesnesi döndürülerek oynatıcının takılıp kalması önlendi.
+
+---
+
 ## v5.3.4 — 3 Katmanlı Popunder / Reklam Tıklama Kalkanı & Gerçek HTML5 Video Tam Ekran Desteği
 - 🛡️ **3 Katmanlı Popunder & Görünmez Reklam Katmanı Engelleyici (`Services/AdBlockerService.cs`, `UI/BrowserTab.cs`):**
   - Film/video sitelerinde herhangi bir bağlantıya veya oynatıcıya tıklandığında yeni sekmede açılan **popunder / bahis / reklam yönlendirmeleri** (Adsterra, Monetag, HilltopAds, Clickadu, PopAds, PopCash ve bilinmeyen yeni yönlendirme alan adları dahil) gerçek kullanıcı link tıklamalarını (`target="_blank"`), aynı site içi bağlantıları ve OAuth girişlerini bozmadan engellenir.

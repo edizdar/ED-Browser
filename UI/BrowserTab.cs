@@ -356,13 +356,47 @@ public sealed class BrowserTab : IDisposable
                             setTimeout(purgeOverlays, 800);
                             setTimeout(purgeOverlays, 2500);
 
+                            function isCloseAndPlayEl(el) {
+                                if (!el) return false;
+                                var txt = (el.innerText || el.textContent || '').trim();
+                                return /^(close\s+and\s+play|close\s+ad|skip\s+ad|reklamı\s+kapat|reklami\s+kapat|kapat\s+ve\s+oynat)$/i.test(txt);
+                            }
+
+                            function dismissVideoAdOverlay(btn) {
+                                try {
+                                    var cur = btn;
+                                    for (var d = 0; d < 6 && cur && cur !== document.body; d++) {
+                                        var st = getComputedStyle(cur);
+                                        var hasPlayer = !!cur.querySelector('video, iframe');
+                                        if ((st.position === 'absolute' || st.position === 'fixed') && !hasPlayer) {
+                                            cur.style.setProperty('display', 'none', 'important');
+                                            cur.style.setProperty('pointer-events', 'none', 'important');
+                                            break;
+                                        }
+                                        cur = cur.parentElement;
+                                    }
+                                    if (btn && !btn.querySelector('video, iframe')) {
+                                        btn.style.setProperty('display', 'none', 'important');
+                                    }
+                                    var vids = document.querySelectorAll('video');
+                                    for (var i = 0; i < vids.length; i++) {
+                                        if (vids[i].paused) {
+                                            try { vids[i].play().catch(function(){}); } catch(_) {}
+                                        }
+                                    }
+                                } catch(_) {}
+                            }
+
                             // Track real visible link clicks & neutralize transparent click-hijack overlays
                             document.addEventListener('click', function(e) {
                                 try {
                                     var t = e.target;
+                                    var capBtn = t && t.closest ? t.closest('button, a, div, span') : null;
+                                    if (isCloseAndPlayEl(t) || isCloseAndPlayEl(capBtn)) {
+                                        setTimeout(function() { dismissVideoAdOverlay(isCloseAndPlayEl(t) ? t : capBtn); }, 50);
+                                        return;
+                                    }
                                     if (isTransparentClickHijack(t)) {
-                                        e.preventDefault();
-                                        e.stopImmediatePropagation();
                                         t.remove();
                                         return;
                                     }
@@ -386,6 +420,22 @@ public sealed class BrowserTab : IDisposable
                                     }
                                 } catch(_) {}
                                 return origAnchorClick.apply(this, arguments);
+                            };
+
+                            // Return a harmless stub when scripts call window.open for cross-origin ad popunders
+                            // so players checking `if (window.open(...))` still dismiss their overlay and play video
+                            var origOpen = window.open;
+                            window.open = function(url, name, specs) {
+                                try {
+                                    if (typeof url === 'string' && url.length > 0 && !url.startsWith('#')) {
+                                        var u = new URL(url, location.href);
+                                        if (u.hostname !== location.hostname &&
+                                            !/(google|microsoft|github|apple|facebook|youtube|twitter|x|whatsapp|telegram|discord|paypal)\.com$/i.test(u.hostname)) {
+                                            return { closed: false, close: function(){}, focus: function(){}, blur: function(){}, location: { href: url } };
+                                        }
+                                    }
+                                } catch(_) {}
+                                return origOpen.apply(this, arguments);
                             };
                         } catch(_) {}
                     })();
