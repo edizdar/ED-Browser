@@ -2,6 +2,15 @@
 
 ---
 
+## v5.3.4 — 3 Katmanlı Popunder / Reklam Tıklama Kalkanı & Gerçek HTML5 Video Tam Ekran Desteği
+- 🛡️ **3 Katmanlı Popunder & Görünmez Reklam Katmanı Engelleyici (`Services/AdBlockerService.cs`, `UI/BrowserTab.cs`):**
+  - Film/video sitelerinde herhangi bir bağlantıya veya oynatıcıya tıklandığında yeni sekmede açılan **popunder / bahis / reklam yönlendirmeleri** (Adsterra, Monetag, HilltopAds, Clickadu, PopAds, PopCash ve bilinmeyen yeni yönlendirme alan adları dahil) gerçek kullanıcı link tıklamalarını (`target="_blank"`), aynı site içi bağlantıları ve OAuth girişlerini bozmadan engellenir.
+  - Sayfa ve video oynatıcı üzerine yerleştirilen **görünmez şeffaf tıklama katmanları (`z-index >= 99`)** ve gizli `document.createElement('a').click()` popunder betikleri otomatik temizlenir; reklam alan adına zorlanan sayfa yönlendirmeleri durdurulur.
+- 🎬 **Gerçek HTML5 Video Tam Ekran Desteği (`UI/BrowserTab.cs`, `UI/MainForm.cs`):**
+  - `CoreWebView2.ContainsFullScreenElementChanged` bağlandı; YouTube, film siteleri ve tüm gömülü video oynatıcılardaki **Tam Ekran** düğmesine basıldığında tarayıcı görev çubuğunu da kapatan gerçek kenarlıksız tam ekrana geçer, `ESC` veya tam ekrandan çık düğmesiyle tüm çubukları eski haline döndürür.
+
+---
+
 ## v5.3.3 — Gerçek WebView2 `EBWebView\Local State` Özel DNS (`1.1.1.1` DoH) & Temiz Yeniden Başlatma
 - 🔒 **Gerçek WebView2 DoH Yapılandırması (`Services/BrowserContext.cs`, `Services/ProxyService.cs`):**
   - WebView2 komut satırı bayraklarını (`--dns-over-https-mode` / `--dns-over-https-templates`) yok saydığı için İSS DNS'ine (ve engelleme yönlendirmelerine) düşme sorunu kökten çözüldü: ED Browser artık `CoreWebView2Environment` oluşturulmadan hemen önce `EBWebView\Local State` JSON dosyasına gerçek Chromium tercihlerini (`dns_over_https.mode = "secure"`, `dns_over_https.templates`, `async_dns.enabled = true`) mevcut profil anahtarlarını koruyarak atomik biçimde yazar.

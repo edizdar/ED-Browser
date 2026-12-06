@@ -48,7 +48,41 @@ public sealed class AdBlockerService
         "spot.im", "springserve.com", "statcounter.com", "stickyadstv.com", "tapad.com",
         "teads.tv", "tiktok.com/i18n/pixel", "tradedesk.com", "tribalfusion.com", "turn.com",
         "undertone.com", "unityads.unity3d.com", "viglink.com", "vungle.com", "w55c.net",
-        "webtrendslive.com", "zemanta.com", "zergnet.com"
+        "webtrendslive.com", "zemanta.com", "zergnet.com",
+        // Streaming / popunder / click-hijack ad networks
+        "monetag.com", "hilltopads.net", "hilltopads.com", "clickadu.com", "clickadilla.com",
+        "admaven.com", "ad-maven.com", "galaksion.com", "evadav.com", "rollerads.com",
+        "twinred.com", "richads.com", "onclicka.com", "onclickperformance.com", "trafficstars.com",
+        "highperformanceformat.com", "profitablegate.com", "effectivegatecpm.com", "topcreativeformat.com",
+        "acscdn.com", "alwingulla.com", "tsyndicate.com", "realsrv.com", "pemsrv.com", "magsrv.com",
+        "bidgear.com", "adskeeper.co.uk", "adskeeper.com", "exosrv.com", "betteradsystem.com",
+        "popunder.net", "popmyads.com", "zeropark.com", "voluum.com", "bemobtracks.com",
+        "adcash.com", "ufpcdn.com", "inpagepush.com", "notix.io", "dolohen.com", "phengung.net",
+        "whugesto.net", "o333o.com", "a-ads.com", "coinzilla.com", "bitmedia.io", "bidvertiser.com",
+        "adsterra.net", "juicyads.net", "propellerclick.com", "pushame.com", "pushwhy.com",
+        "trwl1.com", "cpatrack.net", "clkrev.com", "directadvert.ru", "an.yandex.ru", "dtscout.com"
+    };
+
+    private static readonly HashSet<string> TrustedPopupBaseDomains = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "google.com", "microsoft.com", "microsoftonline.com", "live.com", "github.com",
+        "apple.com", "facebook.com", "twitter.com", "x.com", "youtube.com", "youtu.be",
+        "wikipedia.org", "imdb.com", "reddit.com", "whatsapp.com", "telegram.org", "t.me",
+        "instagram.com", "linkedin.com", "paypal.com", "steampowered.com", "discord.com",
+        "cloudflare.com", "turkiye.gov.tr", "gov.tr", "edevlet.gov.tr"
+    };
+
+    private static readonly string[] PopunderUrlMarkers =
+    {
+        "/pop", "/popunder", "/click", "/clk", "/redirect", "/redir", "/out/", "/go/",
+        "/offer", "/track", "/afu.php", "zoneid=", "clickid=", "subid=", "aff_id=",
+        "ad_id=", "bannerid=", "campaign_id=", "utm_medium=pop", "casino", "bahis", "bonanza"
+    };
+
+    private static readonly HashSet<string> SuspiciousPopunderTlds = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".xyz", ".top", ".click", ".icu", ".cfd", ".sbs", ".cyou", ".buzz", ".monster",
+        ".cam", ".rest", ".win", ".bid", ".loan", ".fun", ".pw", ".tk", ".ml", ".ga", ".cf"
     };
 
     private static readonly string[] BlockedSubstrings =
@@ -185,6 +219,98 @@ public sealed class AdBlockerService
     }
 
     public void RecordBlocked() => Interlocked.Increment(ref _totalBlocked);
+
+    public static string GetBaseDomain(string? host)
+    {
+        if (string.IsNullOrWhiteSpace(host)) return string.Empty;
+        var h = host.Trim().TrimEnd('.').ToLowerInvariant();
+        var parts = h.Split('.', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length <= 2) return h;
+        // Handle common 2-level ccTLDs like .com.tr, .co.uk, .gov.tr
+        if (parts[^1].Length == 2 && parts[^2] is "com" or "co" or "net" or "org" or "gov" or "edu" or "gen" or "web" && parts.Length >= 3)
+            return $"{parts[^3]}.{parts[^2]}.{parts[^1]}";
+        return $"{parts[^2]}.{parts[^1]}";
+    }
+
+    public static bool IsSameBaseDomain(string? hostA, string? hostB)
+    {
+        var a = GetBaseDomain(hostA);
+        var b = GetBaseDomain(hostB);
+        return !string.IsNullOrEmpty(a) && a.Equals(b, StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static bool IsTrustedPopupHost(string? host)
+    {
+        var baseDom = GetBaseDomain(host);
+        return !string.IsNullOrEmpty(baseDom) && TrustedPopupBaseDomains.Contains(baseDom);
+    }
+
+    /// <summary>
+    /// Decides whether a NewWindowRequested popup should be blocked as a streaming popunder /
+    /// click-hijack ad while allowing genuine user-clicked links, same-site popups, and OAuth logins.
+    /// </summary>
+    public bool ShouldBlockPopup(
+        string? popupUrl,
+        string? topLevelHost,
+        bool isUserInitiated,
+        bool hadRecentLegitLinkClick,
+        string? lastLegitLinkHref,
+        IEnumerable<string>? whitelistHosts = null)
+    {
+        if (!string.IsNullOrEmpty(topLevelHost) && whitelistHosts is not null)
+        {
+            foreach (var w in whitelistHosts)
+            {
+                if (topLevelHost.Equals(w, StringComparison.OrdinalIgnoreCase) ||
+                    topLevelHost.EndsWith("." + w, StringComparison.OrdinalIgnoreCase))
+                    return false;
+            }
+        }
+
+        if (!isUserInitiated)
+            return true;
+
+        if (string.IsNullOrWhiteSpace(popupUrl) ||
+            popupUrl.StartsWith("about:blank", StringComparison.OrdinalIgnoreCase) ||
+            popupUrl.StartsWith("javascript:", StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        if (ShouldBlock(popupUrl, topLevelHost, whitelistHosts))
+            return true;
+
+        if (!Uri.TryCreate(popupUrl, UriKind.Absolute, out var uri))
+            return true;
+
+        if (IsSameBaseDomain(uri.Host, topLevelHost))
+            return false;
+
+        if (IsTrustedPopupHost(uri.Host))
+            return false;
+
+        // Check known popunder/betting/redirect URL signatures
+        var fullLower = popupUrl.ToLowerInvariant();
+        foreach (var marker in PopunderUrlMarkers)
+        {
+            if (fullLower.Contains(marker, StringComparison.Ordinal))
+                return true;
+        }
+
+        // Throwaway popunder TLDs opened cross-origin
+        int lastDot = uri.Host.LastIndexOf('.');
+        if (lastDot >= 0 && SuspiciousPopunderTlds.Contains(uri.Host[lastDot..]))
+            return true;
+
+        // Cross-origin popup NOT backed by a real visible top-frame <a href> click
+        // (catches iframe video-player popunders & synthetic script window.open on brand-new ad domains)
+        if (!hadRecentLegitLinkClick)
+            return true;
+
+        if (Uri.TryCreate(lastLegitLinkHref, UriKind.Absolute, out var legitUri) &&
+            !IsSameBaseDomain(uri.Host, legitUri.Host))
+            return true;
+
+        return false;
+    }
 
     private bool IsHostBlocked(string host)
     {

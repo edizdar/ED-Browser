@@ -51,8 +51,11 @@ public sealed class BrowserTab : IDisposable
     private bool _disposed;
     private bool _autoInstallAttempted;
     private Panel? _statusOverlayPanel;
+    private DateTime _lastLegitLinkUtc = DateTime.MinValue;
+    private string _lastLegitLinkHref = string.Empty;
 
     public event Action<BrowserTab>? StateChanged;
+    public event Action<BrowserTab, bool>? FullscreenRequested;
     public event Action<BrowserTab, string>? OpenNewTabRequested;
     public event Action<BrowserTab, string>? UrlNavigated;
     public event Action<BrowserTab, DownloadRecord>? DownloadStarted;
@@ -232,6 +235,7 @@ public sealed class BrowserTab : IDisposable
             core.BasicAuthenticationRequested += OnBasicAuthRequested;
             core.IsDocumentPlayingAudioChanged += (_, _) => StateChanged?.Invoke(this);
             core.IsMutedChanged += (_, _) => StateChanged?.Invoke(this);
+            core.ContainsFullScreenElementChanged += (_, _) => FullscreenRequested?.Invoke(this, core.ContainsFullScreenElement);
             core.FaviconChanged += (_, _) =>
             {
                 FaviconUri = core.FaviconUri ?? string.Empty;
@@ -311,6 +315,81 @@ public sealed class BrowserTab : IDisposable
                         } catch(_) {}
                     })();
                 """);
+            }
+
+            if (_ctx.Settings.AdBlockEnabled)
+            {
+                await core.AddScriptToExecuteOnDocumentCreatedAsync(@"
+                    (function(){
+                        try {
+                            function isTransparentClickHijack(el) {
+                                if (!el || el === document.body || el === document.documentElement) return false;
+                                var tag = (el.tagName || '').toUpperCase();
+                                if (tag !== 'DIV' && tag !== 'A' && tag !== 'SPAN' && tag !== 'SECTION') return false;
+                                var st = getComputedStyle(el);
+                                if (st.position !== 'fixed' && st.position !== 'absolute') return false;
+                                var z = parseInt(st.zIndex, 10) || 0;
+                                if (z < 99) return false;
+                                var r = el.getBoundingClientRect();
+                                var big = (r.width >= window.innerWidth * 0.35 && r.height >= window.innerHeight * 0.25);
+                                if (!big) return false;
+                                var txt = (el.innerText || '').trim();
+                                var hasMedia = !!el.querySelector('video, iframe, input, button, img');
+                                var op = parseFloat(st.opacity);
+                                var bg = st.backgroundColor || '';
+                                var transparentBg = (bg === 'transparent' || bg === 'rgba(0, 0, 0, 0)' || op < 0.05);
+                                return transparentBg && txt.length === 0 && !hasMedia;
+                            }
+
+                            function purgeOverlays() {
+                                try {
+                                    var nodes = document.querySelectorAll('body > div, body > a, div[style*=""z-index""], a[style*=""z-index""]');
+                                    for (var i = 0; i < nodes.length; i++) {
+                                        if (isTransparentClickHijack(nodes[i])) {
+                                            nodes[i].remove();
+                                        }
+                                    }
+                                } catch(_) {}
+                            }
+
+                            document.addEventListener('DOMContentLoaded', purgeOverlays, true);
+                            setTimeout(purgeOverlays, 800);
+                            setTimeout(purgeOverlays, 2500);
+
+                            // Track real visible link clicks & neutralize transparent click-hijack overlays
+                            document.addEventListener('click', function(e) {
+                                try {
+                                    var t = e.target;
+                                    if (isTransparentClickHijack(t)) {
+                                        e.preventDefault();
+                                        e.stopImmediatePropagation();
+                                        t.remove();
+                                        return;
+                                    }
+                                    var a = t && t.closest ? t.closest('a[href]') : null;
+                                    if (a && a.href && !a.href.startsWith('javascript:') && !isTransparentClickHijack(a)) {
+                                        var r = a.getBoundingClientRect();
+                                        if (r.width > 4 && r.height > 4 && window.chrome && window.chrome.webview) {
+                                            window.chrome.webview.postMessage(JSON.stringify({ type: 'ed-legit-link', href: a.href }));
+                                        }
+                                    }
+                                } catch(_) {}
+                            }, true);
+
+                            // Block detached synthetic cross-origin <a target='_blank'>.click() popunders
+                            var origAnchorClick = HTMLAnchorElement.prototype.click;
+                            HTMLAnchorElement.prototype.click = function() {
+                                try {
+                                    if (this && this.target === '_blank' && !document.body.contains(this) && this.href) {
+                                        var u = new URL(this.href, location.href);
+                                        if (u.hostname !== location.hostname) return;
+                                    }
+                                } catch(_) {}
+                                return origAnchorClick.apply(this, arguments);
+                            };
+                        } catch(_) {}
+                    })();
+                ");
             }
 
             if (_ctx.Settings.FingerprintProtection)
@@ -615,6 +694,16 @@ public sealed class BrowserTab : IDisposable
                 }
             }
 
+            if (_ctx.Settings.AdBlockEnabled && !string.IsNullOrEmpty(_topHost) &&
+                _ctx.AdBlocker.ShouldBlock(e.Uri, _topHost, _ctx.Settings.AdBlockWhitelistHosts))
+            {
+                e.Cancel = true;
+                BlockedOnTab++;
+                _ctx.AdBlocker.RecordBlocked();
+                StateChanged?.Invoke(this);
+                return;
+            }
+
             _topHost = rawUri.Host;
         }
 
@@ -721,8 +810,27 @@ public sealed class BrowserTab : IDisposable
     private void OnNewWindowRequested(object? sender, CoreWebView2NewWindowRequestedEventArgs e)
     {
         e.Handled = true;
-        if (!string.IsNullOrWhiteSpace(e.Uri))
-            OpenNewTabRequested?.Invoke(this, e.Uri);
+        if (string.IsNullOrWhiteSpace(e.Uri)) return;
+
+        if (_ctx.Settings.AdBlockEnabled)
+        {
+            bool recentLegit = (DateTime.UtcNow - _lastLegitLinkUtc) < TimeSpan.FromSeconds(2);
+            if (_ctx.AdBlocker.ShouldBlockPopup(
+                    e.Uri,
+                    _topHost,
+                    e.IsUserInitiated,
+                    recentLegit,
+                    _lastLegitLinkHref,
+                    _ctx.Settings.AdBlockWhitelistHosts))
+            {
+                BlockedOnTab++;
+                _ctx.AdBlocker.RecordBlocked();
+                StateChanged?.Invoke(this);
+                return;
+            }
+        }
+
+        OpenNewTabRequested?.Invoke(this, e.Uri);
     }
 
     private void OnDownloadStarting(object? sender, CoreWebView2DownloadStartingEventArgs e)
@@ -1120,6 +1228,17 @@ public sealed class BrowserTab : IDisposable
             if (msgType == "ed-devtools-pick")
             {
                 DevToolsElementPicked?.Invoke(json);
+                return;
+            }
+
+            if (msgType == "ed-legit-link")
+            {
+                var href = doc.RootElement.TryGetProperty("href", out var hProp) ? (hProp.GetString() ?? "") : "";
+                if (!string.IsNullOrWhiteSpace(href))
+                {
+                    _lastLegitLinkUtc = DateTime.UtcNow;
+                    _lastLegitLinkHref = href;
+                }
                 return;
             }
 

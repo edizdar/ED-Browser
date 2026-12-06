@@ -1306,6 +1306,11 @@ public sealed class MainForm : Form
     private void WireBrowserTabEvents(BrowserTab tab)
     {
         tab.StateChanged += t => BeginInvoke(() => OnTabStateChanged(t));
+        tab.FullscreenRequested += (t, enterFs) => BeginInvoke(() =>
+        {
+            if (t == _activeTab)
+                SetVideoFullscreen(enterFs);
+        });
         tab.OpenNewTabRequested += (_t, u) => BeginInvoke(() => { _ = AddTabAsync(u); });
         tab.UrlNavigated += (t, u) => BeginInvoke(() => { _ = CheckPasswordFillAsync(t, u); });
         tab.DownloadStarted += (_, _) => BeginInvoke(() => _sidePanel.RefreshIfOpen("dl"));
@@ -2552,6 +2557,14 @@ public sealed class MainForm : Form
         _ = _activeTab?.ClearFindSelectionAsync();
     }
 
+    private void SetVideoFullscreen(bool enter)
+    {
+        if (enter && !_isFullscreen)
+            ToggleFullscreen();
+        else if (!enter && _isFullscreen)
+            ExitFullscreen();
+    }
+
     private void ToggleFullscreen()
     {
         _isFullscreen = !_isFullscreen;
@@ -2559,11 +2572,16 @@ public sealed class MainForm : Form
         {
             _preFsState = WindowState;
             _preFsBorder = FormBorderStyle;
-            FormBorderStyle = FormBorderStyle.None;
-            WindowState = FormWindowState.Maximized;
             _tabBar.Visible = false;
             _toolbarPanel.Visible = false;
             _bookmarkBar.Visible = false;
+            if (_leftSidebar.Visible) _leftSidebar.Visible = false;
+            if (_mobileBanner.Visible) _mobileBanner.Visible = false;
+            if (_castBanner.Visible) _castBanner.Visible = false;
+            FormBorderStyle = FormBorderStyle.None;
+            // Reset to Normal before Maximized so borderless fullscreen covers the Windows taskbar
+            WindowState = FormWindowState.Normal;
+            WindowState = FormWindowState.Maximized;
         }
         else
         {
@@ -2580,6 +2598,17 @@ public sealed class MainForm : Form
         _tabBar.Visible = true;
         _toolbarPanel.Visible = true;
         _bookmarkBar.Visible = _ctx.Settings.ShowBookmarkBar;
+        _leftSidebar.Visible = _ctx.Settings.ShowLeftSidebar;
+        if (_activeTab?.IsMobileEmulationActive == true)
+            _mobileBanner.Visible = true;
+        if (_ctx.LanCastServer.IsRunning)
+            _castBanner.Visible = true;
+        try
+        {
+            if (_activeTab?.WebView?.CoreWebView2?.ContainsFullScreenElement == true)
+                _ = _activeTab.WebView.CoreWebView2.ExecuteScriptAsync("if (document.fullscreenElement) document.exitFullscreen().catch(()=>{});");
+        }
+        catch { }
     }
 
     private void OpenPasswordManager()
@@ -3900,6 +3929,18 @@ public sealed class MainForm : Form
             bool upLoc = ProxyService.TryUpgradeToHttps("http://localhost:8080/api", out _);
             Assert(upPub && upRes == "https://example.com/page" && !upLoc,
                 "HTTPS-Only upgrades public HTTP URLs and skips localhost");
+
+            var popAb = new AdBlockerService();
+            Assert(popAb.ShouldBlockPopup("https://random-bet-ad.xyz/click?zoneid=99", "fullxcinema.com", true, false, ""),
+                "AdBlockerService blocks cross-origin streaming popunder ad popup");
+            Assert(popAb.ShouldBlockPopup("https://unknown-new-sponsor.com/landing", "fullxcinema.com", true, false, ""),
+                "AdBlockerService blocks cross-origin iframe/script popup without legit link click");
+            Assert(!popAb.ShouldBlockPopup("https://fullxcinema.com/film/matrix", "fullxcinema.com", true, false, ""),
+                "AdBlockerService allows same-site navigation popup");
+            Assert(!popAb.ShouldBlockPopup("https://github.com/edizdar/ED-Browser", "google.com", true, true, "https://github.com/edizdar/ED-Browser"),
+                "AdBlockerService allows genuine user-clicked target=_blank links");
+            Assert(!popAb.ShouldBlockPopup("https://accounts.google.com/o/oauth2/auth", "example.com", true, false, ""),
+                "AdBlockerService allows trusted OAuth login popups");
 
             var defaultDnsArgs = ProxyService.BuildChromiumProxyArgs(new BrowserSettings(), localRouterPort: 18745);
             var defaultDohTpl = ProxyService.GetDohTemplate(new BrowserSettings()) ?? "";
