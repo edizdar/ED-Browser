@@ -2,6 +2,14 @@
 
 ---
 
+## v5.3.1 — `ERR_QUIC_PROTOCOL_ERROR` Kesin Çözümü & Hızlı Sayfa Açılışı
+- ⚡ **QUIC (UDP 443) Zaman Aşımı & Hata Düzeltmesi (`Services/BrowserContext.cs`):**
+  - İSS ağlarında UDP 443 (QUIC / HTTP/3) paketlerinin engellenmesi veya geciktirilmesi nedeniyle hem **`ERR_QUIC_PROTOCOL_ERROR`** hatasına hem de site + `one.one.one.one` DoH açılışlarının yavaşlamasına yol açan sorun `--disable-quic` ile kökten çözüldü; tüm bağlantılar anında kararlı HTTP/2 TCP üzerinden kurulur.
+- 🚀 **Anlık DNS Ön-Çözümleme & Ön-Bağlantı:**
+  - DNS prefetch ve TCP/TLS preconnect'i engelleyen `--disable-background-networking` kaldırılarak (telemetri kapalı kalmak şartıyla) sayfa ve sekme açılış hızı belirgin biçimde artırıldı; V8 bellek tavanı `384 MB` olarak dengelendi.
+
+---
+
 ## v5.3.0 — Özel DNS (`1.1.1.1` / `one.one.one.one` DoH) Kalkanı & `ERR_TUNNEL_CONNECTION_FAILED` / `ERR_CERT_AUTHORITY_INVALID` Kesin Çözümü
 - 🛡️ **Zorunlu Yerel Proxy Kaldırıldı (`Services/ProxyService.cs`, `Services/BrowserContext.cs`):**
   - Önceki sürümlerde VPN kapalı olsa bile tüm trafiğin yerel proxy (`127.0.0.1:18745`) üzerinden geçirilmesi nedeniyle oluşan **`ERR_TUNNEL_CONNECTION_FAILED`** hatası ve çoklu pencere port çakışması kökten giderildi.

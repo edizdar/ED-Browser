@@ -3907,8 +3907,8 @@ public sealed class MainForm : Form
             var warpSettings = new BrowserSettings { VpnEnabled = true, ProxyMode = ProxyMode.CloudflareWarp, DohProvider = DohProvider.Quad9, WebRtcLeakProtection = true };
             var warpArgs = ProxyService.BuildChromiumProxyArgs(warpSettings);
             var browserArgs = BrowserContext.BuildBrowserArguments(warpSettings);
-            Assert(warpArgs.Contains("127.0.0.1:40000") && warpArgs.Contains("dns.quad9.net") && browserArgs.Contains("disable_non_proxied_udp"),
-                "ProxyService & BrowserContext emit WARP, Quad9 DoH & WebRTC leak flags");
+            Assert(warpArgs.Contains("127.0.0.1:40000") && warpArgs.Contains("dns.quad9.net") && browserArgs.Contains("disable_non_proxied_udp") && browserArgs.Contains("--disable-quic"),
+                "ProxyService & BrowserContext emit WARP, Quad9 DoH, --disable-quic & WebRTC leak flags");
 
             using (var vpnPop = new VpnPrivacyPopup(null, dummyCtx, ThemeService.Dark, new Point(-31800, -31800), () => { }, () => { }, _ => { }, enableOutsideDismiss: false))
             {

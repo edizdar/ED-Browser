@@ -283,7 +283,7 @@ public sealed class BrowserContext
         var args = new List<string>
         {
             $"--renderer-process-limit={Math.Clamp(s.RendererProcessLimit, 1, 8)}",
-            "--disable-background-networking",
+            "--disable-quic",
             "--disable-sync",
             "--disable-component-update",
             "--disable-default-apps",
@@ -291,7 +291,7 @@ public sealed class BrowserContext
             "--disable-breakpad",
             "--no-first-run",
             "--disable-features=OptimizationHints,MediaRouter,msEdgeShoppingAssist,msEdgeTelemetry",
-            "--js-flags=--max-old-space-size=256"
+            "--js-flags=--max-old-space-size=384"
         };
 
         if (s.WebRtcLeakProtection)
