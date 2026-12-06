@@ -3587,57 +3587,50 @@ public sealed class MainForm : Form
 
             var pageUrl = _activeTab?.Url ?? string.Empty;
             var pageTitle = _activeTab?.Title ?? "Doğrudan Video Oynatıcı";
-            var cookieHeader = _activeTab is not null
-                ? await _activeTab.GetCookieHeaderForUrlAsync(streamUrl)
-                : string.Empty;
 
-            // Prepare background CORS/1.1.1.1-DoH fallback server silently (NEVER shown in address bar!)
+            var (capturedRef, isHlsFromMeta) = _activeTab is not null
+                ? _activeTab.GetStreamMetadata(streamUrl)
+                : (string.Empty, false);
+            var effectiveReferer = !string.IsNullOrWhiteSpace(capturedRef) ? capturedRef : pageUrl;
+
+            var c1 = _activeTab is not null ? await _activeTab.GetCookieHeaderForUrlAsync(streamUrl) : string.Empty;
+            var c2 = (_activeTab is not null && !string.IsNullOrWhiteSpace(effectiveReferer) && !effectiveReferer.Equals(streamUrl, StringComparison.OrdinalIgnoreCase))
+                ? await _activeTab.GetCookieHeaderForUrlAsync(effectiveReferer)
+                : string.Empty;
+            var cookieHeader = string.Join("; ", new[] { c1, c2 }.Where(x => !string.IsNullOrWhiteSpace(x)));
+
+            // Prepare Referer + Cookie + 1.1.1.1 DoH relay silently in background (NEVER shown in address bar!)
             _directPlayerServer.SetCookieHeader(cookieHeader);
             _directPlayerServer.SetCandidateStreams(streams);
-            _directPlayerServer.StartOrUpdate(streamUrl, pageUrl, pageTitle);
-            var fallbackRelayUrl = _directPlayerServer.LocalStreamUrl;
+            _directPlayerServer.StartOrUpdate(streamUrl, effectiveReferer, pageTitle);
+            var relayStreamUrl = _directPlayerServer.LocalStreamUrl;
 
             _streamDrawerPinnedByUser = false;
             _streamDrawer.Visible = false;
 
-            bool isHls = streamUrl.Contains(".m3u8", StringComparison.OrdinalIgnoreCase) ||
+            bool isHls = isHlsFromMeta ||
+                         streamUrl.Contains(".m3u8", StringComparison.OrdinalIgnoreCase) ||
                          streamUrl.Contains(".m3u", StringComparison.OrdinalIgnoreCase);
+            bool preferRelay = !string.IsNullOrWhiteSpace(effectiveReferer) &&
+                               effectiveReferer.StartsWith("http", StringComparison.OrdinalIgnoreCase);
+
+            var html = LocalLanCastServer.BuildDirectPlayerHtml(
+                streamUrl,
+                pageTitle,
+                streams,
+                relayStreamUrl,
+                forceHls: isHls,
+                preferRelayFirst: preferRelay);
 
             if (!inNewTab && _activeTab is not null)
             {
-                bool onRealPage = pageUrl.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
-                                  pageUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
-                if (onRealPage)
-                {
-                    bool mounted = await _activeTab.PlayDirectOverlayInTabAsync(streamUrl, streams, fallbackRelayUrl);
-                    if (mounted) return;
-                }
-
-                if (!isHls)
-                {
-                    await _activeTab.NavigateAsync(streamUrl);
-                    return;
-                }
-
-                var html = LocalLanCastServer.BuildDirectPlayerHtml(streamUrl, pageTitle, streams, fallbackRelayUrl);
-                await _activeTab.OpenDirectPlayerHtmlInTabAsync(html, streamUrl);
+                await _activeTab.OpenDirectPlayerHtmlInTabAsync(html, streamUrl, returnPageUrl: pageUrl);
                 return;
             }
 
-            // +Sekme: direct MP4/WebM opens the real stream URL; HLS opens via NavigateToString with real stream URL in address bar
-            if (!isHls)
-            {
-                await AddTabAsync(streamUrl);
-            }
-            else
-            {
-                await AddTabAsync(null);
-                if (_activeTab is not null)
-                {
-                    var html = LocalLanCastServer.BuildDirectPlayerHtml(streamUrl, pageTitle, streams, fallbackRelayUrl);
-                    await _activeTab.OpenDirectPlayerHtmlInTabAsync(html, streamUrl);
-                }
-            }
+            await AddTabAsync(null);
+            if (_activeTab is not null)
+                await _activeTab.OpenDirectPlayerHtmlInTabAsync(html, streamUrl, returnPageUrl: pageUrl);
         }
         catch { }
     }
@@ -4791,9 +4784,9 @@ public sealed class MainForm : Form
                 "StreamSnifferHelper parses MP4 mvhd duration & filters <2min / VAST ad clips");
             using (var dohClient = StreamSnifferHelper.CreateDohHttpClient(TimeSpan.FromSeconds(4)))
             {
-                var directHtml = LocalLanCastServer.BuildDirectPlayerHtml("https://cdn.example.com/movie.m3u8", "Movie", new[] { "https://cdn.example.com/movie.m3u8" }, "http://127.0.0.1:1234/stream");
-                Assert(dohClient is not null && directHtml.Contains("https://cdn.example.com/movie.m3u8") && directHtml.Contains("loadStream(initialUrl, false)"),
-                    "Direct player loads real stream URL first with 1.1.1.1 DoH HttpClient fallback");
+                var directHtml = LocalLanCastServer.BuildDirectPlayerHtml("https://cdn.example.com/movie.m3u8", "Movie", new[] { "https://cdn.example.com/movie.m3u8" }, "http://127.0.0.1:1234/stream", forceHls: true, preferRelayFirst: true);
+                Assert(dohClient is not null && directHtml.Contains("https://cdn.example.com/movie.m3u8") && directHtml.Contains("const forceHlsInitial = true;") && directHtml.Contains("const preferRelay = true;"),
+                    "Direct player supports Referer-aware relay-first HLS + 1.1.1.1 DoH HttpClient cleanly");
             }
             var rewrittenHls = LocalLanCastServer.RewriteHlsPlaylist("#EXTM3U\n#EXTINF:6.0,\nseg01.ts\n", new Uri("https://cdn.example.com/v/master.m3u8"));
             Assert(rewrittenHls.Contains("/proxy?u=https%3A%2F%2Fcdn.example.com%2Fv%2Fseg01.ts"),

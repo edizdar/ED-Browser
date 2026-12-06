@@ -2,6 +2,14 @@
 
 ---
 
+## v5.4.4 — Gerçek `<iframe>` `Referer` & `Content-Type` Yakalama, CSP'siz Aynı Sekme Oynatıcı & CORS `OPTIONS`
+- 🎬 **"Doğrudan Akış Engellendi" Kesin Çözümü (`UI/BrowserTab.cs`, `Services/MediaCastService.cs`, `UI/MainForm.cs`):**
+  - Gömülü `<iframe>` oynatıcılardan yakalanan video akışlarının **gerçek `Referer` başlığı** (`e.Request.Headers.GetHeader("Referer")`) ve uzantısız HLS akışlarının **`Content-Type` (`isHls`)** bilgisi artık akış başına kaydedilir.
+  - Oynatıcı artık sitenin HTTPS `Content-Security-Policy` / `upgrade-insecure-requests` kısıtlamasına takılmadan temiz aynı sekmede (`NavigateToString`) açılır, adres çubuğunda `127.0.0.1` yerine **gerçek `https://...` video adresini** gösterir ve **`← Siteye Dön`** ile orijinal sayfaya tek tıkla döner.
+  - `LocalLanCastServer` içine `OPTIONS` CORS preflight (`204 No Content`) ve `application/octet-stream` MIME düzeltmesi eklendi.
+
+---
+
 ## v5.4.3 — Sıfır `127.0.0.1` Yönlendirmesi, Sayfa İçi Doğrudan IPTV Oynatıcı & `1.1.1.1` DoH Yedek Aktarım
 - ▶️ **Gerçek Doğrudan Video Oynatma (`UI/BrowserTab.cs`, `UI/MainForm.cs`):**
   - Artık **`▶ Aynı Pencerede`** tıklandığında `http://127.0.0.1:<port>/direct` adresine yönlendirme yapılmaz; video doğrudan bulunduğun sekmenin içinde tam ekran sinema katmanı (`#ed-direct-cinema`) olarak **gerçek video URL'sini doğrudan** oynatır (WebView2'nin `1.1.1.1` DoH, çerezleri ve `Referer` bilgisini birebir kullanır). **`← Siteye Dön`** ile 0 ms'de sayfaya dönülür.

@@ -946,6 +946,20 @@ public sealed class LocalLanCastServer : IDisposable
                     }
                 }
 
+                if (method == "OPTIONS")
+                {
+                    var preflight = Encoding.ASCII.GetBytes(
+                        "HTTP/1.1 204 No Content\r\n" +
+                        "Access-Control-Allow-Origin: *\r\n" +
+                        "Access-Control-Allow-Methods: GET, HEAD, OPTIONS\r\n" +
+                        "Access-Control-Allow-Headers: *\r\n" +
+                        "Access-Control-Max-Age: 86400\r\n" +
+                        "Content-Length: 0\r\nConnection: close\r\n\r\n");
+                    await ns.WriteAsync(preflight, ct).ConfigureAwait(false);
+                    await ns.FlushAsync(ct).ConfigureAwait(false);
+                    return;
+                }
+
                 if (path.StartsWith("/mjpeg", StringComparison.OrdinalIgnoreCase))
                     await ServeMjpegStreamAsync(ns, ct).ConfigureAwait(false);
                 else if (path.StartsWith("/tab.jpg", StringComparison.OrdinalIgnoreCase))
@@ -1087,7 +1101,13 @@ public sealed class LocalLanCastServer : IDisposable
     public string LocalDirectPlayerUrl => Port > 0 ? $"http://127.0.0.1:{Port}/direct" : string.Empty;
     public string LocalStreamUrl => Port > 0 ? $"http://127.0.0.1:{Port}/stream" : string.Empty;
 
-    public static string BuildDirectPlayerHtml(string streamUrl, string title, IReadOnlyList<string> candidateStreams, string? fallbackRelayUrl = null)
+    public static string BuildDirectPlayerHtml(
+        string streamUrl,
+        string title,
+        IReadOnlyList<string> candidateStreams,
+        string? fallbackRelayUrl = null,
+        bool forceHls = false,
+        bool preferRelayFirst = false)
     {
         var safeTitle = WebUtility.HtmlEncode(string.IsNullOrWhiteSpace(title) ? "ED Browser Doğrudan Video Oynatıcı" : title);
         var currentUrl = streamUrl ?? string.Empty;
@@ -1095,6 +1115,8 @@ public sealed class LocalLanCastServer : IDisposable
         var hasVideo = !string.IsNullOrWhiteSpace(currentUrl);
         var urlJs = System.Text.Json.JsonSerializer.Serialize(currentUrl);
         var fbJs = System.Text.Json.JsonSerializer.Serialize(fallbackRelayUrl ?? string.Empty);
+        var forceHlsJs = forceHls ? "true" : "false";
+        var preferRelayJs = (preferRelayFirst && !string.IsNullOrWhiteSpace(fallbackRelayUrl)) ? "true" : "false";
 
         var optsSb = new StringBuilder();
         var list = candidateStreams.Count > 0 ? candidateStreams : (hasVideo ? new List<string> { currentUrl } : new List<string>());
@@ -1160,18 +1182,23 @@ public sealed class LocalLanCastServer : IDisposable
                 const qual = document.getElementById('qual');
                 const initialUrl = {{urlJs}};
                 const fallbackUrl = {{fbJs}};
+                const forceHlsInitial = {{forceHlsJs}};
+                const preferRelay = {{preferRelayJs}};
                 let activeHls = null;
                 function showMsg(t, ms){ msg.textContent = t; msg.style.display = 'block'; if (ms) setTimeout(() => { msg.style.display = 'none'; }, ms); }
-                function loadStream(u, triedFallback) {
+                function loadStream(u, altUrl, isHlsOverride) {
                   try { if (activeHls) { activeHls.destroy(); activeHls = null; } } catch(_) {}
                   qual.style.display = 'none';
                   if (!u || !/^https?:\/\//i.test(u)) { showMsg('Yukarıya bir .m3u8 / .m3u / .mp4 adresi yapıştırıp ▶ Oynat tıkla.', 0); return; }
-                  const isHls = /\.m3u8(\?|$|#)/i.test(u) || /\.m3u(\?|$|#)/i.test(u);
+                  const isHls = !!isHlsOverride || /\.m3u8(\?|$|#)/i.test(u) || /\.m3u(\?|$|#)/i.test(u);
                   if (!isHls) {
                     v.onerror = () => {
-                      if (!triedFallback && fallbackUrl && u === initialUrl) {
-                        showMsg('Doğrudan akış engellendi — 1.1.1.1 yedek aktarım deneniyor…', 2500);
-                        loadStream(fallbackUrl, true);
+                      if (altUrl) {
+                        showMsg('Alternatif akış yolu deneniyor…', 2000);
+                        loadStream(altUrl, '', isHlsOverride);
+                      } else {
+                        const code = v.error ? v.error.code : 0;
+                        showMsg('Video oynatılamadı (kod ' + code + '). Farklı akış veya 📋 Kopyala ile harici oynatıcı deneyin.', 0);
                       }
                     };
                     v.src = u;
@@ -1201,9 +1228,9 @@ public sealed class LocalLanCastServer : IDisposable
                     });
                     h.on(Hls.Events.ERROR, (_, d) => {
                       if (d && d.fatal) {
-                        if (!triedFallback && fallbackUrl && u === initialUrl) {
-                          showMsg('CORS engeli — 1.1.1.1 yedek aktarım başlatılıyor…', 2500);
-                          loadStream(fallbackUrl, true);
+                        if (altUrl) {
+                          showMsg('Alternatif HLS akışı deneniyor…', 2000);
+                          loadStream(altUrl, '', true);
                         } else {
                           showMsg('HLS akış hatası: ' + (d.details || 'hata'), 0);
                         }
@@ -1215,15 +1242,23 @@ public sealed class LocalLanCastServer : IDisposable
                     const s = document.createElement('script');
                     s.src = 'https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js';
                     s.onload = startHls;
-                    s.onerror = () => { if (!triedFallback && fallbackUrl) loadStream(fallbackUrl, true); else v.src = u; };
+                    s.onerror = () => { if (altUrl) loadStream(altUrl, '', true); else v.src = u; };
                     document.head.appendChild(s);
                   }
                 }
-                document.getElementById('backBtn').onclick = () => { history.back(); };
+                document.getElementById('backBtn').onclick = () => {
+                  try {
+                    if (window.chrome && window.chrome.webview) {
+                      window.chrome.webview.postMessage(JSON.stringify({ type: 'ed-direct-back' }));
+                      return;
+                    }
+                  } catch(_) {}
+                  history.back();
+                };
                 if (sel && sel.options.length === 0) sel.style.display = 'none';
-                sel.onchange = () => { box.value = sel.value; loadStream(sel.value, false); };
-                document.getElementById('playBtn').onclick = () => loadStream((box.value || '').trim(), false);
-                box.addEventListener('keydown', e => { if (e.key === 'Enter') loadStream((box.value || '').trim(), false); });
+                sel.onchange = () => { box.value = sel.value; loadStream(sel.value, '', false); };
+                document.getElementById('playBtn').onclick = () => loadStream((box.value || '').trim(), '', false);
+                box.addEventListener('keydown', e => { if (e.key === 'Enter') loadStream((box.value || '').trim(), '', false); });
                 document.getElementById('copyBtn').onclick = () => {
                   const u = (box.value || '').trim();
                   if (u && navigator.clipboard) navigator.clipboard.writeText(u).then(() => showMsg('Akış adresi panoya kopyalandı!', 2200));
@@ -1240,7 +1275,11 @@ public sealed class LocalLanCastServer : IDisposable
                   else if (e.key === 'f' || e.key === 'F') { if (document.fullscreenElement) document.exitFullscreen(); else v.requestFullscreen().catch(()=>{}); }
                   else if (e.key === 'm' || e.key === 'M') { v.muted = !v.muted; }
                 });
-                loadStream(initialUrl, false);
+                if (preferRelay && fallbackUrl) {
+                  loadStream(fallbackUrl, initialUrl, forceHlsInitial);
+                } else {
+                  loadStream(initialUrl, fallbackUrl, forceHlsInitial);
+                }
               </script>
             </body>
             </html>
@@ -1283,6 +1322,8 @@ public sealed class LocalLanCastServer : IDisposable
 
         using var resp = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
         var contentType = resp.Content.Headers.ContentType?.ToString() ?? MediaCastService.InferMimeType(targetUrl);
+        if (contentType.Contains("octet-stream", StringComparison.OrdinalIgnoreCase))
+            contentType = MediaCastService.InferMimeType(targetUrl);
         bool isM3u8 = !headOnly && resp.IsSuccessStatusCode &&
                       (contentType.Contains("mpegurl", StringComparison.OrdinalIgnoreCase) ||
                        targetUrl.Contains(".m3u8", StringComparison.OrdinalIgnoreCase));

@@ -48,6 +48,8 @@ public sealed class BrowserTab : IDisposable
     public MobileDeviceProfile? ActiveMobileProfile { get; private set; }
     public bool IsMobileEmulationActive => ActiveMobileProfile is not null;
     private readonly List<string> _detectedMediaStreams = new();
+    private readonly Dictionary<string, (string Referer, bool IsHls)> _streamMeta = new(StringComparer.OrdinalIgnoreCase);
+    private string _directReturnUrl = string.Empty;
 
     private bool _disposed;
     private bool _autoInstallAttempted;
@@ -700,7 +702,10 @@ public sealed class BrowserTab : IDisposable
         // Capture direct media stream URLs (.m3u8, .m3u, .mpd, .mp4, .webm) for Direct Video Player & TV Cast
         if (IsCastableMediaUrl(reqUrl, e.ResourceContext) || StreamSnifferHelper.ClassifyStreamUrl(reqUrl) is not null)
         {
-            RecordDetectedMediaStream(reqUrl);
+            string reqRef = string.Empty;
+            try { reqRef = e.Request.Headers.GetHeader("Referer") ?? string.Empty; } catch { }
+            bool isHlsByUrl = reqUrl.Contains(".m3u8", StringComparison.OrdinalIgnoreCase) || reqUrl.Contains(".m3u", StringComparison.OrdinalIgnoreCase);
+            RecordDetectedMediaStream(reqUrl, reqRef, isHlsByUrl);
         }
     }
 
@@ -719,8 +724,9 @@ public sealed class BrowserTab : IDisposable
             if (string.IsNullOrWhiteSpace(ct)) return;
 
             var lowCt = ct.ToLowerInvariant();
+            bool isHls = lowCt.Contains("mpegurl");
             bool isMediaResponse =
-                lowCt.Contains("mpegurl") ||
+                isHls ||
                 lowCt.Contains("dash+xml") ||
                 lowCt.StartsWith("video/mp4") ||
                 lowCt.StartsWith("video/webm") ||
@@ -728,12 +734,26 @@ public sealed class BrowserTab : IDisposable
                 lowCt.StartsWith("video/ogg");
 
             if (isMediaResponse)
-                RecordDetectedMediaStream(reqUrl);
+            {
+                string reqRef = string.Empty;
+                try { reqRef = e.Request.Headers.GetHeader("Referer") ?? string.Empty; } catch { }
+                RecordDetectedMediaStream(reqUrl, reqRef, isHls);
+            }
         }
         catch { }
     }
 
-    private void RecordDetectedMediaStream(string url)
+    public (string Referer, bool IsHls) GetStreamMetadata(string url)
+    {
+        lock (_detectedMediaStreams)
+        {
+            if (_streamMeta.TryGetValue(url, out var meta))
+                return meta;
+        }
+        return (Url ?? string.Empty, url.Contains(".m3u8", StringComparison.OrdinalIgnoreCase));
+    }
+
+    private void RecordDetectedMediaStream(string url, string? referer = null, bool isHls = false)
     {
         if (string.IsNullOrWhiteSpace(url) || !url.StartsWith("http", StringComparison.OrdinalIgnoreCase))
             return;
@@ -742,6 +762,16 @@ public sealed class BrowserTab : IDisposable
         bool added = false;
         lock (_detectedMediaStreams)
         {
+            if (_streamMeta.TryGetValue(url, out var existing))
+            {
+                var bestRef = !string.IsNullOrWhiteSpace(referer) ? referer : existing.Referer;
+                _streamMeta[url] = (bestRef, existing.IsHls || isHls);
+            }
+            else
+            {
+                _streamMeta[url] = (referer ?? string.Empty, isHls);
+            }
+
             if (!_detectedMediaStreams.Contains(url, StringComparer.OrdinalIgnoreCase))
             {
                 _detectedMediaStreams.Insert(0, url);
@@ -766,7 +796,11 @@ public sealed class BrowserTab : IDisposable
 
     private void OnNavigationStarting(object? sender, CoreWebView2NavigationStartingEventArgs e)
     {
-        lock (_detectedMediaStreams) _detectedMediaStreams.Clear();
+        lock (_detectedMediaStreams)
+        {
+            _detectedMediaStreams.Clear();
+            _streamMeta.Clear();
+        }
         if (e.Uri.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || e.Uri.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
             DisplayUrlOverride = null;
         if (Uri.TryCreate(e.Uri, UriKind.Absolute, out var rawUri))
@@ -1329,6 +1363,16 @@ public sealed class BrowserTab : IDisposable
             if (msgType == "ed-devtools-pick")
             {
                 DevToolsElementPicked?.Invoke(json);
+                return;
+            }
+
+            if (msgType == "ed-direct-back")
+            {
+                if (!string.IsNullOrWhiteSpace(_directReturnUrl))
+                {
+                    DisplayUrlOverride = null;
+                    WebView?.CoreWebView2?.Navigate(_directReturnUrl);
+                }
                 return;
             }
 
@@ -2201,10 +2245,12 @@ public sealed class BrowserTab : IDisposable
         }
     }
 
-    public async Task OpenDirectPlayerHtmlInTabAsync(string html, string displayStreamUrl)
+    public async Task OpenDirectPlayerHtmlInTabAsync(string html, string displayStreamUrl, string? returnPageUrl = null)
     {
         await EnsureWebViewAsync();
         if (_disposed || WebView?.CoreWebView2 is null) return;
+        if (!string.IsNullOrWhiteSpace(returnPageUrl))
+            _directReturnUrl = returnPageUrl;
         DisplayUrlOverride = displayStreamUrl;
         Title = "▶ Doğrudan Oynatıcı";
         Url = displayStreamUrl;
