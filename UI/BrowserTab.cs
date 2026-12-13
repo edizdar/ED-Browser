@@ -1128,6 +1128,7 @@ public sealed class BrowserTab : IDisposable
             e.MenuItems.Insert(insertAt++, MakeCmd("Bağlantıyı Yeni Pencerede Aç", () => OpenInNewWindowRequested?.Invoke(link)));
             e.MenuItems.Insert(insertAt++, MakeCmd("Bağlantıyı Gizli Pencerede Aç", () => OpenInIncognitoRequested?.Invoke(link)));
             e.MenuItems.Insert(insertAt++, MakeCmd("Bağlantı Adresini Kopyala", () => { try { Clipboard.SetText(link); } catch { } }));
+            e.MenuItems.Insert(insertAt++, MakeCmd("Bağlantıyı Farklı Kaydet…", () => _ = SaveResourceAsAsync(link, "Bağlantıyı / Belgeyi Farklı Kaydet", "dosya", ".html", "Tüm Dosyalar|*.*|Belgeler (*.pdf;*.docx;*.xlsx;*.txt)|*.pdf;*.docx;*.xlsx;*.txt|Videolar (*.mp4;*.webm;*.mkv)|*.mp4;*.webm;*.mkv|Görseller (*.png;*.jpg;*.webp)|*.png;*.jpg;*.webp")));
             e.MenuItems.Insert(insertAt++, MakeCmd("Bağlantıyı Yer İmine Ekle", () => BookmarkUrlRequested?.Invoke(link, link)));
             AddSep(ref insertAt);
         }
@@ -1137,18 +1138,34 @@ public sealed class BrowserTab : IDisposable
         {
             var imgUrl = target.SourceUri;
             e.MenuItems.Insert(insertAt++, MakeCmd("Resmi Yeni Sekmede Aç", () => OpenNewTabRequested?.Invoke(this, imgUrl)));
-            e.MenuItems.Insert(insertAt++, MakeCmd("Resmi Farklı Kaydet…", () => _ = SaveImageAsAsync(imgUrl)));
+            e.MenuItems.Insert(insertAt++, MakeCmd("Resmi Farklı Kaydet…", () => _ = SaveResourceAsAsync(imgUrl, "Resmi Farklı Kaydet", "resim", ".png", "Görseller|*.png;*.jpg;*.jpeg;*.webp;*.gif;*.bmp;*.svg|Tüm Dosyalar|*.*")));
             e.MenuItems.Insert(insertAt++, MakeCmd("Resmi Panoya Kopyala", () => _ = CopyImageToClipboardAsync(imgUrl)));
             e.MenuItems.Insert(insertAt++, MakeCmd("Resim Adresini Kopyala", () => { try { Clipboard.SetText(imgUrl); } catch { } }));
             AddSep(ref insertAt);
         }
 
         // 4. Video / Media actions
-        if (target.Kind == CoreWebView2ContextMenuTargetKind.Video && !string.IsNullOrEmpty(target.SourceUri))
+        if (target.Kind == CoreWebView2ContextMenuTargetKind.Video)
         {
-            var mediaUrl = target.SourceUri;
+            var mediaUrl = (!string.IsNullOrWhiteSpace(target.SourceUri) && target.SourceUri.StartsWith("http", StringComparison.OrdinalIgnoreCase))
+                ? target.SourceUri
+                : (LatestDetectedMediaUrl ?? string.Empty);
+            if (!string.IsNullOrWhiteSpace(mediaUrl))
+            {
+                e.MenuItems.Insert(insertAt++, MakeCmd("Videoyu Farklı Kaydet…", () => _ = SaveResourceAsAsync(mediaUrl, "Videoyu Farklı Kaydet", "video", ".mp4", "Videolar|*.mp4;*.webm;*.mkv;*.m3u8;*.mov|Tüm Dosyalar|*.*")));
+                e.MenuItems.Insert(insertAt++, MakeCmd("Videoyu Yeni Sekmede Aç", () => OpenNewTabRequested?.Invoke(this, mediaUrl)));
+                e.MenuItems.Insert(insertAt++, MakeCmd("Video Adresini Kopyala", () => { try { Clipboard.SetText(mediaUrl); } catch { } }));
+            }
             e.MenuItems.Insert(insertAt++, MakeCmd("Resim İçinde Resim (PiP)", () => _ = TogglePictureInPictureAsync()));
-            e.MenuItems.Insert(insertAt++, MakeCmd("Medya Adresini Kopyala", () => { try { Clipboard.SetText(mediaUrl); } catch { } }));
+            AddSep(ref insertAt);
+        }
+
+        // 4b. Audio actions
+        if (target.Kind == CoreWebView2ContextMenuTargetKind.Audio && !string.IsNullOrEmpty(target.SourceUri))
+        {
+            var audioUrl = target.SourceUri;
+            e.MenuItems.Insert(insertAt++, MakeCmd("Sesi Farklı Kaydet…", () => _ = SaveResourceAsAsync(audioUrl, "Sesi Farklı Kaydet", "ses", ".mp3", "Ses Dosyaları|*.mp3;*.wav;*.ogg;*.m4a;*.flac|Tüm Dosyalar|*.*")));
+            e.MenuItems.Insert(insertAt++, MakeCmd("Ses Adresini Kopyala", () => { try { Clipboard.SetText(audioUrl); } catch { } }));
             AddSep(ref insertAt);
         }
 
@@ -1211,6 +1228,8 @@ public sealed class BrowserTab : IDisposable
         e.MenuItems.Add(env.CreateContextMenuItem("", null, CoreWebView2ContextMenuItemKind.Separator));
 
         // 9. Page Actions & Developer Tools
+        if (IsDirectDownloadableResourceUrl(Url))
+            e.MenuItems.Add(MakeCmd("Farklı Kaydet… (Dosya / Medya)", () => _ = SaveResourceAsAsync(Url, "Dosyayı Farklı Kaydet", "dosya", ".bin", "Tüm Dosyalar|*.*")));
         e.MenuItems.Add(MakeCmd("Sayfayı Farklı Kaydet… (Ctrl+S)", () => SavePageRequested?.Invoke()));
         e.MenuItems.Add(MakeCmd("Yazdır… (Ctrl+P)", () => PrintRequested?.Invoke()));
         e.MenuItems.Add(MakeCmd("PDF Olarak Kaydet", () => PrintToPdfRequested?.Invoke()));
@@ -1257,52 +1276,186 @@ public sealed class BrowserTab : IDisposable
             }})();");
     }
 
-    private async Task SaveImageAsAsync(string url)
+    private static bool IsDirectDownloadableResourceUrl(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url) || !Uri.TryCreate(url, UriKind.Absolute, out var uri)) return false;
+        var ext = Path.GetExtension(uri.AbsolutePath).ToLowerInvariant();
+        return ext is ".pdf" or ".mp4" or ".webm" or ".mkv" or ".mov" or ".mp3" or ".wav" or ".ogg" or ".m4a"
+            or ".png" or ".jpg" or ".jpeg" or ".webp" or ".gif" or ".svg" or ".bmp"
+            or ".zip" or ".rar" or ".7z" or ".doc" or ".docx" or ".xls" or ".xlsx" or ".ppt" or ".pptx" or ".txt" or ".csv" or ".json" or ".xml";
+    }
+
+    public static string InferSaveFileName(string url, string? contentDispositionFileName, string? contentType, string defaultPrefix, string defaultExt)
+    {
+        string rawName = string.Empty;
+        if (!string.IsNullOrWhiteSpace(contentDispositionFileName))
+            rawName = contentDispositionFileName.Trim().Trim('"', '\'');
+
+        if (string.IsNullOrWhiteSpace(rawName) && Uri.TryCreate(url, UriKind.Absolute, out var uri))
+        {
+            var seg = Uri.UnescapeDataString(Path.GetFileName(uri.AbsolutePath) ?? string.Empty);
+            if (!string.IsNullOrWhiteSpace(seg))
+                rawName = seg;
+        }
+
+        rawName = string.Concat(rawName.Where(c => !Path.GetInvalidFileNameChars().Contains(c))).Trim();
+        var ext = Path.GetExtension(rawName);
+        if (string.IsNullOrWhiteSpace(ext) || ext.Length > 8)
+        {
+            var lowCt = (contentType ?? string.Empty).Split(';')[0].Trim().ToLowerInvariant();
+            ext = lowCt switch
+            {
+                "video/mp4" => ".mp4",
+                "video/webm" => ".webm",
+                "video/x-matroska" => ".mkv",
+                "application/vnd.apple.mpegurl" or "application/x-mpegurl" => ".m3u8",
+                "audio/mpeg" => ".mp3",
+                "audio/ogg" => ".ogg",
+                "audio/wav" => ".wav",
+                "image/png" => ".png",
+                "image/jpeg" => ".jpg",
+                "image/webp" => ".webp",
+                "image/gif" => ".gif",
+                "image/svg+xml" => ".svg",
+                "application/pdf" => ".pdf",
+                "application/zip" => ".zip",
+                "application/json" => ".json",
+                "text/plain" => ".txt",
+                "text/html" => ".html",
+                _ => defaultExt
+            };
+            if (string.IsNullOrWhiteSpace(rawName))
+                rawName = $"{defaultPrefix}_{DateTime.Now:yyyyMMdd_HHmmss}{ext}";
+            else
+                rawName += ext;
+        }
+        return rawName;
+    }
+
+    private async Task SaveResourceAsAsync(string url, string dialogTitle, string defaultPrefix, string defaultExt, string filter)
     {
         try
         {
-            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
-            var bytes = await http.GetByteArrayAsync(url);
-            var uri = new Uri(url);
-            var fname = Path.GetFileName(uri.LocalPath);
-            if (string.IsNullOrWhiteSpace(fname) || !fname.Contains('.'))
-                fname = $"resim_{DateTime.Now:yyyyMMdd_HHmmss}.png";
+            if (url.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
+            {
+                int comma = url.IndexOf(',');
+                if (comma <= 5) return;
+                var meta = url[5..comma];
+                var mime = meta.Split(';')[0].Trim();
+                var dataBytes = meta.Contains("base64", StringComparison.OrdinalIgnoreCase)
+                    ? Convert.FromBase64String(url[(comma + 1)..])
+                    : System.Text.Encoding.UTF8.GetBytes(Uri.UnescapeDataString(url[(comma + 1)..]));
+                var suggested = InferSaveFileName("", null, mime, defaultPrefix, defaultExt);
+                using var sfdData = new SaveFileDialog
+                {
+                    Title = dialogTitle,
+                    FileName = suggested,
+                    InitialDirectory = _ctx.Storage.DownloadsDirectory,
+                    Filter = filter
+                };
+                if (sfdData.ShowDialog(_hostContainer.FindForm()) != DialogResult.OK) return;
+                await File.WriteAllBytesAsync(sfdData.FileName, dataBytes);
+                RecordCustomDownload(sfdData.FileName, url, dataBytes.Length, "Completed");
+                return;
+            }
+
+            var (capturedRef, _) = GetStreamMetadata(url);
+            var effectiveRef = !string.IsNullOrWhiteSpace(capturedRef) ? capturedRef : Url;
+            var cookies = await GetCookieHeaderForUrlAsync(url);
+
+            using var http = StreamSnifferHelper.CreateDohHttpClient(TimeSpan.FromMinutes(30));
+            using var req = new HttpRequestMessage(HttpMethod.Get, url);
+            req.Headers.UserAgent.ParseAdd("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36");
+            if (!string.IsNullOrWhiteSpace(effectiveRef) && Uri.TryCreate(effectiveRef, UriKind.Absolute, out var refUri))
+                req.Headers.Referrer = refUri;
+            if (!string.IsNullOrWhiteSpace(cookies))
+                req.Headers.TryAddWithoutValidation("Cookie", cookies);
+
+            using var resp = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead);
+            resp.EnsureSuccessStatusCode();
+
+            var cdFile = resp.Content.Headers.ContentDisposition?.FileNameStar ?? resp.Content.Headers.ContentDisposition?.FileName;
+            var ct = resp.Content.Headers.ContentType?.MediaType;
+            var totalBytes = resp.Content.Headers.ContentLength ?? 0;
+            var fname = InferSaveFileName(url, cdFile, ct, defaultPrefix, defaultExt);
 
             using var sfd = new SaveFileDialog
             {
-                Title = "Resmi Farklı Kaydet",
+                Title = dialogTitle,
                 FileName = fname,
                 InitialDirectory = _ctx.Storage.DownloadsDirectory,
-                Filter = "Görseller|*.png;*.jpg;*.jpeg;*.webp;*.gif;*.bmp|Tüm Dosyalar|*.*"
+                Filter = filter
             };
             if (sfd.ShowDialog(_hostContainer.FindForm()) != DialogResult.OK)
                 return;
 
-            await File.WriteAllBytesAsync(sfd.FileName, bytes);
             var rec = new DownloadRecord
             {
                 FileName = Path.GetFileName(sfd.FileName),
                 FullPath = sfd.FileName,
                 Url = url,
-                TotalBytes = bytes.Length,
-                ReceivedBytes = bytes.Length,
-                State = "Completed"
+                TotalBytes = totalBytes,
+                ReceivedBytes = 0,
+                State = "InProgress"
             };
             if (!_incognito)
             {
                 _ctx.Downloads.Insert(0, rec);
                 _ctx.Storage.SaveDownloads(_ctx.Downloads);
             }
+            DownloadStarted?.Invoke(this, rec);
+
+            await using var netStream = await resp.Content.ReadAsStreamAsync();
+            await using var fs = new FileStream(sfd.FileName, FileMode.Create, FileAccess.Write, FileShare.None, 65536, useAsync: true);
+            var buffer = new byte[65536];
+            long written = 0;
+            var lastUi = DateTime.UtcNow;
+            int read;
+            while ((read = await netStream.ReadAsync(buffer)) > 0)
+            {
+                await fs.WriteAsync(buffer.AsMemory(0, read));
+                written += read;
+                if ((DateTime.UtcNow - lastUi).TotalMilliseconds >= 250)
+                {
+                    rec.ReceivedBytes = written;
+                    DownloadUpdated?.Invoke(this, rec);
+                    lastUi = DateTime.UtcNow;
+                }
+            }
+
+            rec.ReceivedBytes = written;
+            rec.TotalBytes = totalBytes > 0 ? totalBytes : written;
+            rec.State = "Completed";
+            if (!_incognito) _ctx.Storage.SaveDownloads(_ctx.Downloads);
             DownloadCompleted?.Invoke(this, rec);
         }
         catch { }
+    }
+
+    private void RecordCustomDownload(string fullPath, string url, long bytes, string state)
+    {
+        var rec = new DownloadRecord
+        {
+            FileName = Path.GetFileName(fullPath),
+            FullPath = fullPath,
+            Url = url,
+            TotalBytes = bytes,
+            ReceivedBytes = bytes,
+            State = state
+        };
+        if (!_incognito)
+        {
+            _ctx.Downloads.Insert(0, rec);
+            _ctx.Storage.SaveDownloads(_ctx.Downloads);
+        }
+        DownloadCompleted?.Invoke(this, rec);
     }
 
     private async Task CopyImageToClipboardAsync(string url)
     {
         try
         {
-            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
+            using var http = StreamSnifferHelper.CreateDohHttpClient(TimeSpan.FromSeconds(15));
             var bytes = await http.GetByteArrayAsync(url);
             using var ms = new MemoryStream(bytes);
             using var img = Image.FromStream(ms);

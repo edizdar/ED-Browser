@@ -4788,6 +4788,10 @@ public sealed class MainForm : Form
                 Assert(dohClient is not null && directHtml.Contains("https://cdn.example.com/movie.m3u8") && directHtml.Contains("const forceHlsInitial = true;") && directHtml.Contains("const preferRelay = true;"),
                     "Direct player supports Referer-aware relay-first HLS + 1.1.1.1 DoH HttpClient cleanly");
             }
+            Assert(BrowserTab.InferSaveFileName("https://example.com/dl?id=1", "\"rapor.pdf\"", "application/pdf", "dosya", ".bin") == "rapor.pdf"
+                && BrowserTab.InferSaveFileName("https://cdn.example.com/clip.mp4?token=1", null, "video/mp4", "video", ".mp4") == "clip.mp4"
+                && BrowserTab.InferSaveFileName("https://cdn.example.com/media/123", null, "image/webp", "resim", ".png").EndsWith(".webp", StringComparison.OrdinalIgnoreCase),
+                "BrowserTab.InferSaveFileName resolves filename & extension from Content-Disposition, URL, and MIME");
             var rewrittenHls = LocalLanCastServer.RewriteHlsPlaylist("#EXTM3U\n#EXTINF:6.0,\nseg01.ts\n", new Uri("https://cdn.example.com/v/master.m3u8"));
             Assert(rewrittenHls.Contains("/proxy?u=https%3A%2F%2Fcdn.example.com%2Fv%2Fseg01.ts"),
                 "LocalLanCastServer.RewriteHlsPlaylist rewrites relative HLS segments via Referer-aware /proxy");

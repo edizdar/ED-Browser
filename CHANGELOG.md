@@ -2,6 +2,17 @@
 
 ---
 
+## v5.4.5 — Chrome Tarzı Sağ Tık "Farklı Kaydet…" (Video, Ses, Fotoğraf, Bağlantı & Belge)
+- 💾 **Tam Kapsamlı Sağ Tık "Farklı Kaydet…" Menüsü (`UI/BrowserTab.cs`):**
+  - **Video:** **`Videoyu Farklı Kaydet…`** (ve `Videoyu Yeni Sekmede Aç`; `<video>` `blob:` veya boşsa yakalanan medya akışını otomatik kullanır).
+  - **Ses:** **`Sesi Farklı Kaydet…`** ve **`Ses Adresini Kopyala`**.
+  - **Fotoğraf:** **`Resmi Farklı Kaydet…`** (`data:image/...;base64` inline görseller dahil).
+  - **Bağlantı / Belge:** **`Bağlantıyı Farklı Kaydet…`** (PDF, DOCX, ZIP, MP4, HTML veya herhangi bir hedef dosya).
+  - **Doğrudan Dosya Sekmesi:** Açık sekme doğrudan `.pdf`, `.mp4`, `.jpg`, `.zip` vb. bir dosya ise **`Farklı Kaydet… (Dosya / Medya)`** seçeneği çıkar.
+  - Tüm indirmeler `1.1.1.1` DoH + tarayıcı çerezleri + gerçek `Referer` başlığıyla doğrudan diske akıtılır (`Content-Disposition` / MIME uzantı tanıma) ve İndirilenler panelinde canlı ilerleme gösterir.
+
+---
+
 ## v5.4.4 — Gerçek `<iframe>` `Referer` & `Content-Type` Yakalama, CSP'siz Aynı Sekme Oynatıcı & CORS `OPTIONS`
 - 🎬 **"Doğrudan Akış Engellendi" Kesin Çözümü (`UI/BrowserTab.cs`, `Services/MediaCastService.cs`, `UI/MainForm.cs`):**
   - Gömülü `<iframe>` oynatıcılardan yakalanan video akışlarının **gerçek `Referer` başlığı** (`e.Request.Headers.GetHeader("Referer")`) ve uzantısız HLS akışlarının **`Content-Type` (`isHls`)** bilgisi artık akış başına kaydedilir.
