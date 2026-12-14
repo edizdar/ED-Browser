@@ -194,6 +194,7 @@ public sealed class VpnPrivacyPopup : Form
         {
             if (_syncingUi) return;
             _ctx.Settings.DohProvider = _dnsToggle.Checked ? _lastSelectedProvider : DohProvider.Off;
+            _ctx.Settings.UseCloudflareDoH = _ctx.Settings.DohProvider != DohProvider.Off;
             _networkRestartNeeded = true;
             SaveAndRefresh();
         };
@@ -242,6 +243,7 @@ public sealed class VpnPrivacyPopup : Form
             {
                 _lastSelectedProvider = prov;
                 _ctx.Settings.DohProvider = prov;
+                _ctx.Settings.UseCloudflareDoH = prov != DohProvider.Off;
                 _networkRestartNeeded = true;
                 SaveAndRefresh();
             };

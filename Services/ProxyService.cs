@@ -184,7 +184,7 @@ public static partial class ProxyService
                     case ProxyMode.CloudflareWarp:
                     case ProxyMode.Custom:
                     case ProxyMode.FreeCommunity:
-                        var eff = ResolveEffectiveProxyUrl(settings, ignoreVpnEnabledFlag: true);
+                        var eff = SanitizeChromiumProxyArg(ResolveEffectiveProxyUrl(settings, ignoreVpnEnabledFlag: true));
                         if (!string.IsNullOrWhiteSpace(eff))
                         {
                             args.Add($"--proxy-server=\"{eff}\"");
@@ -209,6 +209,18 @@ public static partial class ProxyService
             args.Add("--enable-features=DnsOverHttps");
 
         return string.Join(' ', args);
+    }
+
+    public static string? SanitizeChromiumProxyArg(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        var s = raw.Trim();
+        foreach (var ch in s)
+        {
+            if (char.IsControl(ch) || char.IsWhiteSpace(ch) || ch is '"' or '\'' or '\\' or '`' or ';' or '&' or '|')
+                return null;
+        }
+        return s;
     }
 
     public static bool IsPortOpenFast(string host, int port, int timeoutMs = 150)
@@ -527,9 +539,10 @@ public static partial class ProxyService
                 if (proto != "socks5" && proto != "http" && proto != "https") continue;
                 if (proto == "https") proto = "http";
 
-                var ip = item.TryGetProperty("ip", out var ipEl) ? ipEl.GetString() : null;
+                var ip = item.TryGetProperty("ip", out var ipEl) ? ipEl.GetString()?.Trim() : null;
                 int port = item.TryGetProperty("port", out var portEl) && portEl.TryGetInt32(out int pv) ? pv : 0;
-                if (string.IsNullOrWhiteSpace(ip) || port <= 0) continue;
+                if (string.IsNullOrWhiteSpace(ip) || port < 1 || port > 65535 || !System.Net.IPAddress.TryParse(ip, out var parsedIp) || System.Net.IPAddress.IsLoopback(parsedIp))
+                    continue;
 
                 string cc = "";
                 string country = "";
@@ -538,7 +551,7 @@ public static partial class ProxyService
                     if (ipData.TryGetProperty("countryCode", out var ccEl)) cc = ccEl.GetString() ?? "";
                     if (ipData.TryGetProperty("country", out var cnEl)) country = cnEl.GetString() ?? "";
                 }
-                list.Add(new CandidateRelay($"{proto}://{ip}:{port}", proto, cc, country));
+                list.Add(new CandidateRelay($"{proto}://{parsedIp}:{port}", proto, cc, country));
             }
         }
         catch { }
@@ -558,11 +571,12 @@ public static partial class ProxyService
 
             foreach (var item in arr.EnumerateArray())
             {
-                var ip = item.TryGetProperty("ip", out var ipEl) ? ipEl.GetString() : null;
+                var ip = item.TryGetProperty("ip", out var ipEl) ? ipEl.GetString()?.Trim() : null;
                 string? portStr = item.TryGetProperty("port", out var portEl)
                     ? (portEl.ValueKind == JsonValueKind.Number ? portEl.GetInt32().ToString() : portEl.GetString())
                     : null;
-                if (string.IsNullOrWhiteSpace(ip) || !int.TryParse(portStr, out int port) || port <= 0) continue;
+                if (string.IsNullOrWhiteSpace(ip) || !int.TryParse(portStr, out int port) || port < 1 || port > 65535 || !System.Net.IPAddress.TryParse(ip, out var parsedIp) || System.Net.IPAddress.IsLoopback(parsedIp))
+                    continue;
 
                 string proto = "";
                 if (item.TryGetProperty("protocols", out var pArr) && pArr.ValueKind == JsonValueKind.Array)
@@ -577,7 +591,7 @@ public static partial class ProxyService
                 if (string.IsNullOrEmpty(proto)) continue;
 
                 string cc = item.TryGetProperty("country", out var ccEl) ? ccEl.GetString() ?? "" : "";
-                list.Add(new CandidateRelay($"{proto}://{ip}:{port}", proto, cc, ""));
+                list.Add(new CandidateRelay($"{proto}://{parsedIp}:{port}", proto, cc, ""));
             }
         }
         catch { }

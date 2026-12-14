@@ -46,7 +46,7 @@ public sealed class AdBlockerService
         "s-onetag.com", "sail-horizon.com", "segment.com", "segment.io", "serving-sys.com",
         "skimresources.com", "smartclip.net", "snapads.com", "sonobi.com", "sovrn.com",
         "spot.im", "springserve.com", "statcounter.com", "stickyadstv.com", "tapad.com",
-        "teads.tv", "tiktok.com/i18n/pixel", "tradedesk.com", "tribalfusion.com", "turn.com",
+        "teads.tv", "tradedesk.com", "tribalfusion.com", "turn.com",
         "undertone.com", "unityads.unity3d.com", "viglink.com", "vungle.com", "w55c.net",
         "webtrendslive.com", "zemanta.com", "zergnet.com",
         // Streaming / popunder / click-hijack ad networks
@@ -87,7 +87,7 @@ public sealed class AdBlockerService
 
     private static readonly string[] BlockedSubstrings =
     {
-        "/pagead/", "/ads/js/", "/gtag/js", "/gtm.js", "/fbevents.js", "/adsense/", "/doubleclick/"
+        "/pagead/", "/ads/js/", "/gtag/js", "/gtm.js", "/fbevents.js", "/adsense/", "/doubleclick/", "tiktok.com/i18n/pixel"
     };
 
     private volatile HashSet<string> _dynamicDomains = new(StringComparer.OrdinalIgnoreCase);

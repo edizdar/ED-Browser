@@ -12,7 +12,7 @@ namespace EDBrowser.Setup;
 public sealed class SetupForm : Form
 {
     private const string AppName = "ED Browser";
-    private const string AppVersion = "5.4.5";
+    private const string AppVersion = "5.4.6";
     private const string UninstallKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\EDBrowser";
 
     [DllImport("dwmapi.dll")]
@@ -463,12 +463,28 @@ public sealed class SetupForm : Form
     {
         try
         {
-            var psi = new ProcessStartInfo("cmd.exe", $"/c timeout /t 2 /nobreak >nul & rmdir /s /q \"{installDir}\"")
+            if (string.IsNullOrWhiteSpace(installDir)) return;
+            var full = Path.GetFullPath(installDir.Trim());
+            var root = Path.GetPathRoot(full);
+            if (string.IsNullOrEmpty(root) || string.Equals(full.TrimEnd('\\', '/'), root.TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase))
+                return;
+            if (!full.Contains("ED Browser", StringComparison.OrdinalIgnoreCase) &&
+                !full.Contains("EDBrowser", StringComparison.OrdinalIgnoreCase))
+                return;
+
+            var psi = new ProcessStartInfo("powershell.exe")
             {
                 CreateNoWindow = true,
                 WindowStyle = ProcessWindowStyle.Hidden,
                 UseShellExecute = false
             };
+            psi.ArgumentList.Add("-NoProfile");
+            psi.ArgumentList.Add("-NonInteractive");
+            psi.ArgumentList.Add("-WindowStyle");
+            psi.ArgumentList.Add("Hidden");
+            psi.ArgumentList.Add("-Command");
+            psi.ArgumentList.Add("Start-Sleep -Seconds 2; if ($env:ED_UNINSTALL_DIR -and (Test-Path -LiteralPath $env:ED_UNINSTALL_DIR)) { Remove-Item -LiteralPath $env:ED_UNINSTALL_DIR -Recurse -Force -ErrorAction SilentlyContinue }");
+            psi.Environment["ED_UNINSTALL_DIR"] = full;
             Process.Start(psi);
         }
         catch { }

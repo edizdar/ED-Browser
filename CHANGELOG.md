@@ -2,6 +2,18 @@
 
 ---
 
+## v5.4.6 — Kategorize Sağ Tık Menüsü & Kapsamlı Güvenlik / Hata Kontrolü Sertleştirmesi
+- 📂 **Kategorilere Ayrılmış Sade Sağ Tık Menüsü (`UI/BrowserTab.cs`):**
+  - Uzun sağ tık menüsü düzenli alt menülere toplandı: **`Bağlantı İşlemleri ▸`**, **`Görsel İşlemleri ▸`**, **`Video İşlemleri ▸`**, **`Kaydet & Dışa Aktar ▸`**, **`Çevir ▸`**, **`Paylaş & Görünüm ▸`** ve **`Sayfa & Geliştirici ▸`**.
+  - En sık kullanılan bağlamsal işlemler (`Bağlantıyı Yeni Sekmede Aç`, `Resmi Farklı Kaydet…`, `Videoyu Farklı Kaydet…`, `Geri / İleri / Yenile`) doğrudan üst menüde tutuldu.
+- 🛡️ **Kapsamlı Güvenlik, Kararlılık & Bellek Denetimi (`hata-kontrolu`):**
+  - **`LocalLanCastServer` Sertleştirmesi (`Services/MediaCastService.cs`):** Oturum bazlı rastgele `k=` token doğrulaması, `_directPlayerServer` için `127.0.0.1` loopback bağlama, özel/yerel IP SSRF engellemesi, çerezlerin yalnızca aynı domain kapsamına gönderilmesi, HTTP yanıt başlığı `\r\n` temizliği ve thread-safe `StreamConfig` kilidi.
+  - **Akış & DoH Önbelleği + MP4 `mvhd` (`Services/MediaCastService.cs`):** Paylaşılan havuzlu `SocketsHttpHandler` ile soket sızıntısı önlendi; DoH ve stream probe önbellekleri TTL/boyut sınırlı hale getirildi; MP4 `mvhd` süre ayrıştırıcısı atom boyutu ve flag doğrulamasıyla sıkılaştırıldı.
+  - **Proxy, Kaldırıcı, AdBlock & DoH Düzeltmeleri:** `ProxyService` CLI argüman enjeksiyonu ve proxy IP/port doğrulaması; `SetupForm` PowerShell ortam değişkeni tabanlı güvenli kaldırma temizliği; `AdBlockerService` `tiktok.com/i18n/pixel` yol kuralı; `VpnPrivacyPopup` DoH kapatma kalıcılığı.
+  - **UI & Bellek Sızıntısı Giderimi (`UI/MainForm.cs`, `UI/BrowserTab.cs`):** `SafeUiInvoke` ile form kapanışı yarış durumu koruması, Dikey Sekme (`UseVerticalTabs`) tam ekran çıkışında doğru geri yükleme, kontrol/GDI/olay dinleyicisi temizliği ve `InferSaveFileName` yol geçişi/Windows ayrılmış ad koruması.
+
+---
+
 ## v5.4.5 — Chrome Tarzı Sağ Tık "Farklı Kaydet…" (Video, Ses, Fotoğraf, Bağlantı & Belge)
 - 💾 **Tam Kapsamlı Sağ Tık "Farklı Kaydet…" Menüsü (`UI/BrowserTab.cs`):**
   - **Video:** **`Videoyu Farklı Kaydet…`** (ve `Videoyu Yeni Sekmede Aç`; `<video>` `blob:` veya boşsa yakalanan medya akışını otomatik kullanır).

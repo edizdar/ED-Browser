@@ -106,7 +106,8 @@ public sealed class MainForm : Form
     private readonly CheckBox _streamHideShortAdsChk;
     private readonly FlowLayoutPanel _streamDrawerList;
     private readonly TextBox _streamManualUrlBox;
-    private readonly LocalLanCastServer _directPlayerServer = new();
+    private readonly LocalLanCastServer _directPlayerServer = new(loopbackOnly: true);
+    private Action<string>? _faviconUpdatedHandler;
     private string _dismissedStreamBannerUrl = string.Empty;
     private bool _streamDrawerPinnedByUser;
 
@@ -552,21 +553,13 @@ public sealed class MainForm : Form
             Visible = _ctx.Settings.ShowBookmarkBar,
             FaviconResolver = url => _ctx.Favicons.GetCached(url)
         };
-        _ctx.Favicons.FaviconUpdated += _ =>
+        _faviconUpdatedHandler = _ => SafeUiInvoke(() =>
         {
-            if (IsDisposed || !IsHandleCreated) return;
-            try
-            {
-                BeginInvoke(() =>
-                {
-                    if (IsDisposed) return;
-                    RenderTabs();
-                    _bookmarkBar.Invalidate();
-                    _newTabPanel.Invalidate(true);
-                });
-            }
-            catch { }
-        };
+            RenderTabs();
+            _bookmarkBar.Invalidate();
+            _newTabPanel.Invalidate(true);
+        });
+        _ctx.Favicons.FaviconUpdated += _faviconUpdatedHandler;
         _bookmarkBar.BookmarkClicked += item => _ = NavigateActiveAsync(item.Url);
         _bookmarkBar.BookmarkMiddleClicked += item => _ = AddTabAsync(item.Url);
         _bookmarkBar.FolderClicked += (folder, rect) => OpenBookmarkFolderDropdown(rect, folder);
@@ -1418,44 +1411,58 @@ public sealed class MainForm : Form
         ExitApp = Close
     };
 
+    private void SafeUiInvoke(Action action)
+    {
+        if (IsDisposed || Disposing || !IsHandleCreated) return;
+        try
+        {
+            if (InvokeRequired)
+                BeginInvoke(() => { if (!IsDisposed && !Disposing) action(); });
+            else
+                action();
+        }
+        catch (ObjectDisposedException) { }
+        catch (InvalidOperationException) { }
+    }
+
     private void WireBrowserTabEvents(BrowserTab tab)
     {
-        tab.StateChanged += t => BeginInvoke(() => OnTabStateChanged(t));
-        tab.FullscreenRequested += (t, enterFs) => BeginInvoke(() =>
+        tab.StateChanged += t => SafeUiInvoke(() => OnTabStateChanged(t));
+        tab.FullscreenRequested += (t, enterFs) => SafeUiInvoke(() =>
         {
             if (t == _activeTab)
                 SetVideoFullscreen(enterFs);
         });
-        tab.MediaStreamDetected += (t, streamUrl) => BeginInvoke(() => OnTabMediaStreamDetected(t, streamUrl));
-        tab.OpenNewTabRequested += (_t, u) => BeginInvoke(() => { _ = AddTabAsync(u); });
-        tab.UrlNavigated += (t, u) => BeginInvoke(() => { _ = CheckPasswordFillAsync(t, u); });
-        tab.DownloadStarted += (_, _) => BeginInvoke(() => _sidePanel.RefreshIfOpen("dl"));
-        tab.DownloadUpdated += (_, _) => BeginInvoke(() => _sidePanel.RefreshIfOpen("dl"));
-        tab.DownloadCompleted += (_, rec) => BeginInvoke(() => OnDownloadCompleted(rec));
-        tab.PasswordOfferRequested += (_, payload) => BeginInvoke(() => ShowPasswordSaveOffer(payload));
-        tab.StoreInstallRequested += storeUrl => BeginInvoke(() => { _ = HandleStorePageInstallClickAsync(storeUrl); });
-        tab.OpenInNewWindowRequested += u => BeginInvoke(() => OpenNewWindow(u));
-        tab.OpenInIncognitoRequested += u => BeginInvoke(() => OpenIncognitoWindow(u));
-        tab.BookmarkUrlRequested += (title, u) => BeginInvoke(() => BookmarkExplicitUrl(title, u));
-        tab.SavePageRequested += () => BeginInvoke(() => { _ = SaveActivePageAsAsync(); });
-        tab.PrintRequested += () => BeginInvoke(() => _activeTab?.PrintPage());
-        tab.PrintToPdfRequested += () => BeginInvoke(() => { _ = SaveActivePageAsPdfAsync(); });
-        tab.ScreenshotRequested += () => BeginInvoke(ShowScreenshotMenu);
-        tab.ReaderModeRequested += () => BeginInvoke(() => { if (_activeTab is not null) _ = _activeTab.ToggleReaderModeAsync(); });
-        tab.QrCodeRequested += () => BeginInvoke(ShowQrCodeDialog);
-        tab.ExportMarkdownRequested += () => BeginInvoke(() => { _ = ExportActiveArticleMarkdownAsync(); });
-        tab.ToggleMobileModeRequested += () => BeginInvoke(() => { _ = ToggleMobileModeQuickAsync(); });
-        tab.CastToTvRequested += () => BeginInvoke(() => { _ = ShowCastToTvDialogAsync(); });
-        tab.TranslatePageRequested += lang => BeginInvoke(() => { _ = TranslateActiveTabAsync(lang); });
-        tab.RestoreOriginalLanguageRequested += () => BeginInvoke(() => { _ = RestoreActiveTabTranslationAsync(); });
-        tab.TranslateSelectionRequested += (txt, lang) => BeginInvoke(() => { if (_activeTab is not null) _ = _activeTab.ShowSelectionTranslationPopupAsync(txt, lang); });
-        tab.AcceleratorForwarded += combo => BeginInvoke(() => HandleShortcut(combo));
-        tab.FindRequested += () => BeginInvoke(ToggleFindBar);
-        tab.BookmarkRequested += () => BeginInvoke(ToggleCurrentBookmark);
-        tab.ZoomChanged += (t, _) => BeginInvoke(() => { if (t == _activeTab) SyncZoomBadge(); });
-        tab.InspectRequested += (x, y) => BeginInvoke(() => { _ = InspectElementInDevToolsAsync(x, y); });
-        tab.ViewSourceRequested += () => BeginInvoke(() => { _ = ViewPageSourceAsync(); });
-        tab.DevToolsElementPicked += json => BeginInvoke(() => { _ = HandleDevToolsElementPickedAsync(json); });
+        tab.MediaStreamDetected += (t, streamUrl) => SafeUiInvoke(() => OnTabMediaStreamDetected(t, streamUrl));
+        tab.OpenNewTabRequested += (_t, u) => SafeUiInvoke(() => { _ = AddTabAsync(u); });
+        tab.UrlNavigated += (t, u) => SafeUiInvoke(() => { _ = CheckPasswordFillAsync(t, u); });
+        tab.DownloadStarted += (_, _) => SafeUiInvoke(() => _sidePanel.RefreshIfOpen("dl"));
+        tab.DownloadUpdated += (_, _) => SafeUiInvoke(() => _sidePanel.RefreshIfOpen("dl"));
+        tab.DownloadCompleted += (_, rec) => SafeUiInvoke(() => OnDownloadCompleted(rec));
+        tab.PasswordOfferRequested += (_, payload) => SafeUiInvoke(() => ShowPasswordSaveOffer(payload));
+        tab.StoreInstallRequested += storeUrl => SafeUiInvoke(() => { _ = HandleStorePageInstallClickAsync(storeUrl); });
+        tab.OpenInNewWindowRequested += u => SafeUiInvoke(() => OpenNewWindow(u));
+        tab.OpenInIncognitoRequested += u => SafeUiInvoke(() => OpenIncognitoWindow(u));
+        tab.BookmarkUrlRequested += (title, u) => SafeUiInvoke(() => BookmarkExplicitUrl(title, u));
+        tab.SavePageRequested += () => SafeUiInvoke(() => { _ = SaveActivePageAsAsync(); });
+        tab.PrintRequested += () => SafeUiInvoke(() => _activeTab?.PrintPage());
+        tab.PrintToPdfRequested += () => SafeUiInvoke(() => { _ = SaveActivePageAsPdfAsync(); });
+        tab.ScreenshotRequested += () => SafeUiInvoke(ShowScreenshotMenu);
+        tab.ReaderModeRequested += () => SafeUiInvoke(() => { if (_activeTab is not null) _ = _activeTab.ToggleReaderModeAsync(); });
+        tab.QrCodeRequested += () => SafeUiInvoke(ShowQrCodeDialog);
+        tab.ExportMarkdownRequested += () => SafeUiInvoke(() => { _ = ExportActiveArticleMarkdownAsync(); });
+        tab.ToggleMobileModeRequested += () => SafeUiInvoke(() => { _ = ToggleMobileModeQuickAsync(); });
+        tab.CastToTvRequested += () => SafeUiInvoke(() => { _ = ShowCastToTvDialogAsync(); });
+        tab.TranslatePageRequested += lang => SafeUiInvoke(() => { _ = TranslateActiveTabAsync(lang); });
+        tab.RestoreOriginalLanguageRequested += () => SafeUiInvoke(() => { _ = RestoreActiveTabTranslationAsync(); });
+        tab.TranslateSelectionRequested += (txt, lang) => SafeUiInvoke(() => { if (_activeTab is not null) _ = _activeTab.ShowSelectionTranslationPopupAsync(txt, lang); });
+        tab.AcceleratorForwarded += combo => SafeUiInvoke(() => HandleShortcut(combo));
+        tab.FindRequested += () => SafeUiInvoke(ToggleFindBar);
+        tab.BookmarkRequested += () => SafeUiInvoke(ToggleCurrentBookmark);
+        tab.ZoomChanged += (t, _) => SafeUiInvoke(() => { if (t == _activeTab) SyncZoomBadge(); });
+        tab.InspectRequested += (x, y) => SafeUiInvoke(() => { _ = InspectElementInDevToolsAsync(x, y); });
+        tab.ViewSourceRequested += () => SafeUiInvoke(() => { _ = ViewPageSourceAsync(); });
+        tab.DevToolsElementPicked += json => SafeUiInvoke(() => { _ = HandleDevToolsElementPickedAsync(json); });
     }
 
     // ── TAB MANAGEMENT ──────────────────────────────────────────────────────────
@@ -2694,6 +2701,7 @@ public sealed class MainForm : Form
             _preFsState = WindowState;
             _preFsBorder = FormBorderStyle;
             _tabBar.Visible = false;
+            _verticalTabBar.Visible = false;
             _toolbarPanel.Visible = false;
             _bookmarkBar.Visible = false;
             if (_leftSidebar.Visible) _leftSidebar.Visible = false;
@@ -2717,7 +2725,8 @@ public sealed class MainForm : Form
         _isFullscreen = false;
         FormBorderStyle = _preFsBorder;
         WindowState = _preFsState;
-        _tabBar.Visible = true;
+        _tabBar.Visible = !_ctx.Settings.UseVerticalTabs;
+        _verticalTabBar.Visible = _ctx.Settings.UseVerticalTabs;
         _toolbarPanel.Visible = true;
         _bookmarkBar.Visible = _ctx.Settings.ShowBookmarkBar;
         _leftSidebar.Visible = _ctx.Settings.ShowLeftSidebar;
@@ -3218,9 +3227,8 @@ public sealed class MainForm : Form
                 if (!ok)
                 {
                     var best = found[0];
-                    BeginInvoke(() =>
+                    SafeUiInvoke(() =>
                     {
-                        if (IsDisposed) return;
                         _ctx.Settings.ActiveFreeServerUrl = best.ProxyUrl;
                         _ctx.Settings.ActiveFreeServerLabel = best.DisplayText;
                         _ctx.Settings.ActiveFreeServerCountry = best.CountryCode;
@@ -3451,7 +3459,7 @@ public sealed class MainForm : Form
         _streamDrawerList.SuspendLayout();
         try
         {
-            foreach (Control old in _streamDrawerList.Controls) old.Dispose();
+            foreach (Control old in _streamDrawerList.Controls.Cast<Control>().ToArray()) old.Dispose();
             _streamDrawerList.Controls.Clear();
 
             if (visible.Count == 0)
@@ -3593,11 +3601,7 @@ public sealed class MainForm : Form
                 : (string.Empty, false);
             var effectiveReferer = !string.IsNullOrWhiteSpace(capturedRef) ? capturedRef : pageUrl;
 
-            var c1 = _activeTab is not null ? await _activeTab.GetCookieHeaderForUrlAsync(streamUrl) : string.Empty;
-            var c2 = (_activeTab is not null && !string.IsNullOrWhiteSpace(effectiveReferer) && !effectiveReferer.Equals(streamUrl, StringComparison.OrdinalIgnoreCase))
-                ? await _activeTab.GetCookieHeaderForUrlAsync(effectiveReferer)
-                : string.Empty;
-            var cookieHeader = string.Join("; ", new[] { c1, c2 }.Where(x => !string.IsNullOrWhiteSpace(x)));
+            var cookieHeader = _activeTab is not null ? await _activeTab.GetCookieHeaderForUrlAsync(streamUrl) : string.Empty;
 
             // Prepare Referer + Cookie + 1.1.1.1 DoH relay silently in background (NEVER shown in address bar!)
             _directPlayerServer.SetCookieHeader(cookieHeader);
@@ -3862,6 +3866,7 @@ public sealed class MainForm : Form
 
     private void RefreshPinnedExtensionsStrip()
     {
+        foreach (Control old in _extIconsHost.Controls.Cast<Control>().ToArray()) old.Dispose();
         _extIconsHost.Controls.Clear();
         var pinned = _ctx.Extensions.Items.Where(e => e.Enabled && !string.IsNullOrEmpty(e.PopupPath)).Take(3).ToList();
         _extIconsHost.Visible = pinned.Count > 0;
@@ -3966,12 +3971,12 @@ public sealed class MainForm : Form
         if (_splitTab is null)
         {
             _splitTab = new BrowserTab(_ctx, _splitWebHost, _incognito, _incognitoDir);
-            _splitTab.StateChanged += t => BeginInvoke(() =>
+            _splitTab.StateChanged += t => SafeUiInvoke(() =>
             {
                 if (!_splitUrlBox.Focused && !string.IsNullOrWhiteSpace(t.Url))
                     _splitUrlBox.Text = t.Url;
             });
-            _splitTab.OpenNewTabRequested += (_t, u) => BeginInvoke(() => { _ = AddTabAsync(u); });
+            _splitTab.OpenNewTabRequested += (_t, u) => SafeUiInvoke(() => { _ = AddTabAsync(u); });
             var startUrl = !string.IsNullOrWhiteSpace(_activeTab?.Url) ? _activeTab.Url : _ctx.Settings.HomePage;
             _splitUrlBox.Text = startUrl;
             await _splitTab.NavigateAsync(startUrl);
@@ -4065,11 +4070,15 @@ public sealed class MainForm : Form
     private void CleanupOnExit()
     {
         SaveCurrentSession();
+        if (_faviconUpdatedHandler is not null)
+            _ctx.Favicons.FaviconUpdated -= _faviconUpdatedHandler;
         _ctx.VpnRouter.FailoverServerPromoted -= OnVpnFailoverPromoted;
         _ctx.VpnRouter.PoolExhausted -= OnVpnPoolExhausted;
         try { _activeCastDialog?.ForceCloseAndDispose(); } catch { }
         try { _directPlayerServer.Dispose(); } catch { }
         _memoryTimer.Stop();
+        _memoryTimer.Dispose();
+        _vpnRefreshLock.Dispose();
         _autocompletePopup.Dispose();
         _activeAppMenu?.SafeClose();
         _activeVpnPopup?.SafeClose();
@@ -4772,6 +4781,7 @@ public sealed class MainForm : Form
                 "StreamSnifferHelper.ParseM3u8Info extracts exact duration (30s ad) & 1080p/720p qualities");
             // Synthetic MP4 mvhd v0 box (timescale=1000, duration=15000 => 15.0s short ad)
             var mvhdBytes = new byte[48];
+            mvhdBytes[7] = 108; // standard mvhd v0 atom size
             mvhdBytes[8] = (byte)'m'; mvhdBytes[9] = (byte)'v'; mvhdBytes[10] = (byte)'h'; mvhdBytes[11] = (byte)'d';
             mvhdBytes[12] = 0; // version 0
             mvhdBytes[26] = 0x03; mvhdBytes[27] = 0xE8; // timescale = 1000
@@ -4790,8 +4800,11 @@ public sealed class MainForm : Form
             }
             Assert(BrowserTab.InferSaveFileName("https://example.com/dl?id=1", "\"rapor.pdf\"", "application/pdf", "dosya", ".bin") == "rapor.pdf"
                 && BrowserTab.InferSaveFileName("https://cdn.example.com/clip.mp4?token=1", null, "video/mp4", "video", ".mp4") == "clip.mp4"
-                && BrowserTab.InferSaveFileName("https://cdn.example.com/media/123", null, "image/webp", "resim", ".png").EndsWith(".webp", StringComparison.OrdinalIgnoreCase),
-                "BrowserTab.InferSaveFileName resolves filename & extension from Content-Disposition, URL, and MIME");
+                && BrowserTab.InferSaveFileName("https://cdn.example.com/media/123", null, "image/webp", "resim", ".png").EndsWith(".webp", StringComparison.OrdinalIgnoreCase)
+                && BrowserTab.InferSaveFileName("https://example.com/dl", "\"../../evil.pdf\"", "application/pdf", "dosya", ".bin") == "evil.pdf"
+                && BrowserTab.InferSaveFileName("https://example.com/dl", "CON", null, "dosya", ".bin") == "_CON.bin"
+                && ProxyService.SanitizeChromiumProxyArg("http://1.2.3.4:8080\" --disable-web-security") is null,
+                "BrowserTab.InferSaveFileName & ProxyService.SanitizeChromiumProxyArg handle traversal, reserved names, and CLI injection");
             var rewrittenHls = LocalLanCastServer.RewriteHlsPlaylist("#EXTM3U\n#EXTINF:6.0,\nseg01.ts\n", new Uri("https://cdn.example.com/v/master.m3u8"));
             Assert(rewrittenHls.Contains("/proxy?u=https%3A%2F%2Fcdn.example.com%2Fv%2Fseg01.ts"),
                 "LocalLanCastServer.RewriteHlsPlaylist rewrites relative HLS segments via Referer-aware /proxy");

@@ -848,60 +848,84 @@ public sealed class ChromecastV2Client
 /// </summary>
 public sealed class LocalLanCastServer : IDisposable
 {
+    private sealed record StreamConfig(
+        string UpstreamUrl,
+        string Referer,
+        string CookieHeader,
+        string Title,
+        IReadOnlyList<string> CandidateStreams);
+
+    private readonly object _serverLock = new();
+    private readonly bool _loopbackOnly;
+    private readonly string _token = Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(16));
     private TcpListener? _listener;
     private CancellationTokenSource? _cts;
-    private string _upstreamUrl = string.Empty;
-    private string _referer = string.Empty;
-    private string _cookieHeader = string.Empty;
-    private string _title = "ED Browser Yayını";
+    private StreamConfig _config = new(string.Empty, string.Empty, string.Empty, "ED Browser Yayını", Array.Empty<string>());
     private volatile byte[]? _tabFrameJpeg;
     private long _frameSeq;
-    private List<string> _candidateStreams = new();
 
-    public void SetCookieHeader(string? cookieHeader) => _cookieHeader = cookieHeader ?? string.Empty;
+    public LocalLanCastServer(bool loopbackOnly = false)
+    {
+        _loopbackOnly = loopbackOnly;
+    }
+
+    public void SetCookieHeader(string? cookieHeader)
+    {
+        lock (_serverLock)
+            _config = _config with { CookieHeader = cookieHeader ?? string.Empty };
+    }
 
     public void SetCandidateStreams(IEnumerable<string> streams)
     {
-        _candidateStreams = streams
+        var list = streams
             .Where(u => !string.IsNullOrWhiteSpace(u) && u.StartsWith("http", StringComparison.OrdinalIgnoreCase))
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .Take(16)
             .ToList();
+        lock (_serverLock)
+            _config = _config with { CandidateStreams = list };
     }
 
     public int Port { get; private set; }
     public string LanIp { get; private set; } = "127.0.0.1";
     public bool IsRunning => Port > 0 && _cts is { IsCancellationRequested: false };
-    public string LanPlayerUrl => $"http://{LanIp}:{Port}/";
-    public string LanStreamUrl => $"http://{LanIp}:{Port}/stream";
-    public string LanTabImageUrl => $"http://{LanIp}:{Port}/tab.jpg?t={DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}";
-    public string LanMjpegUrl => $"http://{LanIp}:{Port}/mjpeg?t={DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}";
+    public string LanPlayerUrl => $"http://{LanIp}:{Port}/?k={_token}";
+    public string LanStreamUrl => $"http://{LanIp}:{Port}/stream?k={_token}";
+    public string LanTabImageUrl => $"http://{LanIp}:{Port}/tab.jpg?k={_token}&t={DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}";
+    public string LanMjpegUrl => $"http://{LanIp}:{Port}/mjpeg?k={_token}&t={DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}";
 
     public void UpdateTabFrame(byte[] jpegBytes, string title)
     {
         _tabFrameJpeg = jpegBytes;
         Interlocked.Increment(ref _frameSeq);
-        _title = string.IsNullOrWhiteSpace(title) ? "ED Browser Sekme Yayını" : title.Trim();
+        var nextTitle = string.IsNullOrWhiteSpace(title) ? "ED Browser Sekme Yayını" : title.Trim();
+        lock (_serverLock)
+            _config = _config with { Title = nextTitle };
         EnsureStarted();
     }
 
     public void StartOrUpdate(string upstreamMediaUrl, string refererUrl, string title)
     {
-        _upstreamUrl = (upstreamMediaUrl ?? string.Empty).Trim();
-        _referer = refererUrl ?? string.Empty;
-        _title = string.IsNullOrWhiteSpace(title) ? "ED Browser Yayını" : title.Trim();
+        var up = (upstreamMediaUrl ?? string.Empty).Trim();
+        var refUrl = refererUrl ?? string.Empty;
+        var nextTitle = string.IsNullOrWhiteSpace(title) ? "ED Browser Yayını" : title.Trim();
+        lock (_serverLock)
+            _config = _config with { UpstreamUrl = up, Referer = refUrl, Title = nextTitle };
         EnsureStarted();
     }
 
     private void EnsureStarted()
     {
-        if (_listener is not null) return;
-        LanIp = MediaCastService.GetPreferredLanIpAddress();
-        _cts = new CancellationTokenSource();
-        _listener = new TcpListener(IPAddress.Any, 0);
-        _listener.Start(32);
-        Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
-        _ = Task.Run(() => AcceptLoopAsync(_listener, _cts.Token));
+        lock (_serverLock)
+        {
+            if (_listener is not null) return;
+            LanIp = _loopbackOnly ? "127.0.0.1" : MediaCastService.GetPreferredLanIpAddress();
+            _cts = new CancellationTokenSource();
+            _listener = new TcpListener(_loopbackOnly ? IPAddress.Loopback : IPAddress.Any, 0);
+            _listener.Start(32);
+            Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
+            _ = Task.Run(() => AcceptLoopAsync(_listener, _cts.Token));
+        }
     }
 
     private async Task AcceptLoopAsync(TcpListener listener, CancellationToken ct)
@@ -960,25 +984,35 @@ public sealed class LocalLanCastServer : IDisposable
                     return;
                 }
 
+                var reqToken = ExtractQueryParam(path, "k");
+                if (!string.Equals(reqToken, _token, StringComparison.Ordinal))
+                {
+                    var unauth = Encoding.ASCII.GetBytes("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    await ns.WriteAsync(unauth, ct).ConfigureAwait(false);
+                    await ns.FlushAsync(ct).ConfigureAwait(false);
+                    return;
+                }
+
                 if (path.StartsWith("/mjpeg", StringComparison.OrdinalIgnoreCase))
                     await ServeMjpegStreamAsync(ns, ct).ConfigureAwait(false);
                 else if (path.StartsWith("/tab.jpg", StringComparison.OrdinalIgnoreCase))
                     await ServeTabFrameAsync(ns, ct).ConfigureAwait(false);
                 else if (path.StartsWith("/proxy", StringComparison.OrdinalIgnoreCase))
                 {
-                    var qIdx = path.IndexOf("u=", StringComparison.OrdinalIgnoreCase);
-                    var target = qIdx >= 0 ? Uri.UnescapeDataString(path[(qIdx + 2)..]) : string.Empty;
+                    var target = ExtractQueryParam(path, "u") ?? string.Empty;
                     await ServeStreamRelayAsync(ns, method == "HEAD", rangeHeader, ct, target).ConfigureAwait(false);
                 }
                 else if (path.StartsWith("/stream", StringComparison.OrdinalIgnoreCase))
                     await ServeStreamRelayAsync(ns, method == "HEAD", rangeHeader, ct, null).ConfigureAwait(false);
                 else if (path.StartsWith("/switch", StringComparison.OrdinalIgnoreCase))
                 {
-                    var qIdx = path.IndexOf("u=", StringComparison.OrdinalIgnoreCase);
-                    var target = qIdx >= 0 ? Uri.UnescapeDataString(path[(qIdx + 2)..]) : string.Empty;
-                    if (!string.IsNullOrWhiteSpace(target) && target.StartsWith("http", StringComparison.OrdinalIgnoreCase))
-                        _upstreamUrl = target;
-                    var redir = Encoding.ASCII.GetBytes($"HTTP/1.1 302 Found\r\nLocation: /direct?t={DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    var target = ExtractQueryParam(path, "u") ?? string.Empty;
+                    if (!string.IsNullOrWhiteSpace(target) && Uri.TryCreate(target, UriKind.Absolute, out var switchUri) && !IsBlockedRelayTarget(switchUri))
+                    {
+                        lock (_serverLock)
+                            _config = _config with { UpstreamUrl = switchUri.AbsoluteUri };
+                    }
+                    var redir = Encoding.ASCII.GetBytes($"HTTP/1.1 302 Found\r\nLocation: /direct?k={_token}&t={DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
                     await ns.WriteAsync(redir, ct).ConfigureAwait(false);
                     await ns.FlushAsync(ct).ConfigureAwait(false);
                 }
@@ -1043,12 +1077,16 @@ public sealed class LocalLanCastServer : IDisposable
 
     private async Task ServeMiniPlayerHtmlAsync(NetworkStream ns, CancellationToken ct)
     {
-        var safeTitle = WebUtility.HtmlEncode(_title);
-        bool hasVideo = !string.IsNullOrWhiteSpace(_upstreamUrl);
-        var isHls = _upstreamUrl.Contains(".m3u8", StringComparison.OrdinalIgnoreCase);
+        StreamConfig cfg;
+        lock (_serverLock) cfg = _config;
+        var safeTitle = WebUtility.HtmlEncode(cfg.Title);
+        bool hasVideo = !string.IsNullOrWhiteSpace(cfg.UpstreamUrl);
+        var isHls = cfg.UpstreamUrl.Contains(".m3u8", StringComparison.OrdinalIgnoreCase);
+        var streamEndpoint = $"/stream?k={_token}";
+        var mjpegEndpoint = $"/mjpeg?k={_token}";
         var mainTag = hasVideo
-            ? "<video id=\"v\" controls autoplay playsinline src=\"/stream\"></video>"
-            : "<img id=\"tabImg\" src=\"/mjpeg\" style=\"max-width:100%;max-height:calc(100vh - 46px);object-fit:contain;\" />";
+            ? $"<video id=\"v\" controls autoplay playsinline src=\"{streamEndpoint}\"></video>"
+            : $"<img id=\"tabImg\" src=\"{mjpegEndpoint}\" style=\"max-width:100%;max-height:calc(100vh - 46px);object-fit:contain;\" />";
         var html = $$"""
             <!DOCTYPE html>
             <html lang="tr">
@@ -1079,7 +1117,7 @@ public sealed class LocalLanCastServer : IDisposable
                     s.src = 'https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js';
                     s.onload = () => {
                       if (window.Hls && Hls.isSupported()) {
-                        const h = new Hls(); h.loadSource('/stream'); h.attachMedia(v);
+                        const h = new Hls(); h.loadSource('/stream?k={{_token}}'); h.attachMedia(v);
                       }
                     };
                     document.head.appendChild(s);
@@ -1098,8 +1136,8 @@ public sealed class LocalLanCastServer : IDisposable
         await ns.FlushAsync(ct).ConfigureAwait(false);
     }
 
-    public string LocalDirectPlayerUrl => Port > 0 ? $"http://127.0.0.1:{Port}/direct" : string.Empty;
-    public string LocalStreamUrl => Port > 0 ? $"http://127.0.0.1:{Port}/stream" : string.Empty;
+    public string LocalDirectPlayerUrl => Port > 0 ? $"http://127.0.0.1:{Port}/direct?k={_token}" : string.Empty;
+    public string LocalStreamUrl => Port > 0 ? $"http://127.0.0.1:{Port}/stream?k={_token}" : string.Empty;
 
     public static string BuildDirectPlayerHtml(
         string streamUrl,
@@ -1288,7 +1326,9 @@ public sealed class LocalLanCastServer : IDisposable
 
     private async Task ServeDirectPlayerHtmlAsync(NetworkStream ns, CancellationToken ct)
     {
-        var html = BuildDirectPlayerHtml(_upstreamUrl, _title, _candidateStreams, "/stream");
+        StreamConfig cfg;
+        lock (_serverLock) cfg = _config;
+        var html = BuildDirectPlayerHtml(cfg.UpstreamUrl, cfg.Title, cfg.CandidateStreams, $"/stream?k={_token}");
         var body = Encoding.UTF8.GetBytes(html);
         var hdr = Encoding.ASCII.GetBytes(
             $"HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {body.Length}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n");
@@ -1299,30 +1339,34 @@ public sealed class LocalLanCastServer : IDisposable
 
     private async Task ServeStreamRelayAsync(NetworkStream ns, bool headOnly, string? rangeHeader, CancellationToken ct, string? explicitTargetUrl = null)
     {
-        var targetUrl = string.IsNullOrWhiteSpace(explicitTargetUrl) ? _upstreamUrl : explicitTargetUrl;
-        if (string.IsNullOrWhiteSpace(targetUrl))
+        StreamConfig cfg;
+        lock (_serverLock) cfg = _config;
+        var targetUrl = string.IsNullOrWhiteSpace(explicitTargetUrl) ? cfg.UpstreamUrl : explicitTargetUrl;
+        if (string.IsNullOrWhiteSpace(targetUrl) ||
+            !Uri.TryCreate(targetUrl, UriKind.Absolute, out var targetUri) ||
+            IsBlockedRelayTarget(targetUri))
         {
-            var err = Encoding.ASCII.GetBytes("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            var err = Encoding.ASCII.GetBytes("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
             await ns.WriteAsync(err, ct).ConfigureAwait(false);
             return;
         }
 
         using var http = StreamSnifferHelper.CreateDohHttpClient(TimeSpan.FromMinutes(30));
-        using var req = new HttpRequestMessage(headOnly ? HttpMethod.Head : HttpMethod.Get, targetUrl);
+        using var req = new HttpRequestMessage(headOnly ? HttpMethod.Head : HttpMethod.Get, targetUri);
         req.Headers.UserAgent.ParseAdd("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36");
-        if (!string.IsNullOrWhiteSpace(_referer) && Uri.TryCreate(_referer, UriKind.Absolute, out var refUri))
+        if (!string.IsNullOrWhiteSpace(cfg.Referer) && Uri.TryCreate(cfg.Referer, UriKind.Absolute, out var refUri))
         {
             req.Headers.Referrer = refUri;
             req.Headers.TryAddWithoutValidation("Origin", $"{refUri.Scheme}://{refUri.Authority}");
+            if (!string.IsNullOrWhiteSpace(cfg.CookieHeader) && HostsShareRegistrableScope(targetUri.Host, refUri.Host))
+                req.Headers.TryAddWithoutValidation("Cookie", cfg.CookieHeader);
         }
-        if (!string.IsNullOrWhiteSpace(_cookieHeader))
-            req.Headers.TryAddWithoutValidation("Cookie", _cookieHeader);
         if (!string.IsNullOrWhiteSpace(rangeHeader))
-            req.Headers.TryAddWithoutValidation("Range", rangeHeader);
+            req.Headers.TryAddWithoutValidation("Range", SanitizeHeaderValue(rangeHeader));
 
         using var resp = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
-        var contentType = resp.Content.Headers.ContentType?.ToString() ?? MediaCastService.InferMimeType(targetUrl);
-        if (contentType.Contains("octet-stream", StringComparison.OrdinalIgnoreCase))
+        var contentType = SanitizeHeaderValue(resp.Content.Headers.ContentType?.ToString() ?? MediaCastService.InferMimeType(targetUrl));
+        if (string.IsNullOrEmpty(contentType) || contentType.Contains("octet-stream", StringComparison.OrdinalIgnoreCase))
             contentType = MediaCastService.InferMimeType(targetUrl);
         bool isM3u8 = !headOnly && resp.IsSuccessStatusCode &&
                       (contentType.Contains("mpegurl", StringComparison.OrdinalIgnoreCase) ||
@@ -1331,7 +1375,7 @@ public sealed class LocalLanCastServer : IDisposable
         if (isM3u8)
         {
             var rawPlaylist = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-            var rewritten = RewriteHlsPlaylist(rawPlaylist, resp.RequestMessage?.RequestUri ?? new Uri(targetUrl));
+            var rewritten = RewriteHlsPlaylist(rawPlaylist, resp.RequestMessage?.RequestUri ?? targetUri, _token);
             var bytes = Encoding.UTF8.GetBytes(rewritten);
             var hdr = Encoding.ASCII.GetBytes(
                 $"HTTP/1.1 200 OK\r\nContent-Type: application/vnd.apple.mpegurl; charset=utf-8\r\nContent-Length: {bytes.Length}\r\nAccess-Control-Allow-Origin: *\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n");
@@ -1341,15 +1385,17 @@ public sealed class LocalLanCastServer : IDisposable
             return;
         }
 
+        var reason = SanitizeHeaderValue(resp.ReasonPhrase);
+        if (string.IsNullOrEmpty(reason)) reason = "OK";
         var sb = new StringBuilder();
-        sb.Append($"HTTP/1.1 {(int)resp.StatusCode} {resp.ReasonPhrase ?? "OK"}\r\n");
+        sb.Append($"HTTP/1.1 {(int)resp.StatusCode} {reason}\r\n");
         sb.Append($"Content-Type: {contentType}\r\n");
         sb.Append("Accept-Ranges: bytes\r\n");
         sb.Append("Access-Control-Allow-Origin: *\r\n");
         if (resp.Content.Headers.ContentLength is long cl)
             sb.Append($"Content-Length: {cl}\r\n");
         if (resp.Content.Headers.ContentRange is not null)
-            sb.Append($"Content-Range: {resp.Content.Headers.ContentRange}\r\n");
+            sb.Append($"Content-Range: {SanitizeHeaderValue(resp.Content.Headers.ContentRange.ToString())}\r\n");
         sb.Append("Connection: close\r\n\r\n");
 
         await ns.WriteAsync(Encoding.ASCII.GetBytes(sb.ToString()), ct).ConfigureAwait(false);
@@ -1361,8 +1407,81 @@ public sealed class LocalLanCastServer : IDisposable
         await ns.FlushAsync(ct).ConfigureAwait(false);
     }
 
-    public static string RewriteHlsPlaylist(string content, Uri baseUri)
+    private static string? ExtractQueryParam(string path, string key)
     {
+        int q = path.IndexOf('?');
+        if (q < 0) return null;
+        var qs = path[(q + 1)..];
+        foreach (var part in qs.Split('&', StringSplitOptions.RemoveEmptyEntries))
+        {
+            int eq = part.IndexOf('=');
+            if (eq <= 0) continue;
+            if (part[..eq].Equals(key, StringComparison.OrdinalIgnoreCase))
+            {
+                try { return Uri.UnescapeDataString(part[(eq + 1)..]); }
+                catch { return part[(eq + 1)..]; }
+            }
+        }
+        return null;
+    }
+
+    private static string SanitizeHeaderValue(string? value)
+    {
+        if (string.IsNullOrEmpty(value)) return string.Empty;
+        return value.Replace("\r", string.Empty, StringComparison.Ordinal)
+                    .Replace("\n", string.Empty, StringComparison.Ordinal)
+                    .Trim();
+    }
+
+    private static bool IsBlockedRelayTarget(Uri uri)
+    {
+        if (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps)
+            return true;
+        var host = uri.Host;
+        if (string.IsNullOrWhiteSpace(host)) return true;
+        if (host.Equals("localhost", StringComparison.OrdinalIgnoreCase) ||
+            host.EndsWith(".local", StringComparison.OrdinalIgnoreCase) ||
+            host.EndsWith(".internal", StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (IPAddress.TryParse(host, out var ip))
+            return IsPrivateOrLoopbackIp(ip);
+        return false;
+    }
+
+    private static bool IsPrivateOrLoopbackIp(IPAddress ip)
+    {
+        if (IPAddress.IsLoopback(ip) || ip.Equals(IPAddress.Any) || ip.Equals(IPAddress.IPv6Any) || ip.Equals(IPAddress.IPv6Loopback))
+            return true;
+        if (ip.IsIPv4MappedToIPv6)
+            ip = ip.MapToIPv4();
+        var bytes = ip.GetAddressBytes();
+        if (bytes.Length == 4)
+        {
+            return bytes[0] == 10 ||
+                   bytes[0] == 127 ||
+                   bytes[0] == 0 ||
+                   (bytes[0] == 169 && bytes[1] == 254) ||
+                   (bytes[0] == 172 && bytes[1] >= 16 && bytes[1] <= 31) ||
+                   (bytes[0] == 192 && bytes[1] == 168) ||
+                   (bytes[0] == 100 && bytes[1] >= 64 && bytes[1] <= 127);
+        }
+        return ip.IsIPv6LinkLocal || ip.IsIPv6SiteLocal || (bytes.Length == 16 && (bytes[0] & 0xFE) == 0xFC);
+    }
+
+    private static bool HostsShareRegistrableScope(string a, string b)
+    {
+        if (string.IsNullOrWhiteSpace(a) || string.IsNullOrWhiteSpace(b)) return false;
+        if (a.Equals(b, StringComparison.OrdinalIgnoreCase)) return true;
+        var pa = a.Split('.');
+        var pb = b.Split('.');
+        if (pa.Length < 2 || pb.Length < 2) return false;
+        return pa[^1].Equals(pb[^1], StringComparison.OrdinalIgnoreCase) &&
+               pa[^2].Equals(pb[^2], StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static string RewriteHlsPlaylist(string content, Uri baseUri, string? token = null)
+    {
+        var tokenPrefix = string.IsNullOrEmpty(token) ? string.Empty : $"k={Uri.EscapeDataString(token)}&";
         var sb = new StringBuilder(content.Length + 512);
         using var sr = new StringReader(content);
         string? line;
@@ -1383,14 +1502,14 @@ public sealed class LocalLanCastServer : IDisposable
                     m =>
                     {
                         var abs = Uri.TryCreate(baseUri, m.Groups[1].Value, out var u) ? u.AbsoluteUri : m.Groups[1].Value;
-                        return $"URI=\"/proxy?u={Uri.EscapeDataString(abs)}\"";
+                        return $"URI=\"/proxy?{tokenPrefix}u={Uri.EscapeDataString(abs)}\"";
                     });
                 sb.AppendLine(rewrittenTag);
             }
             else
             {
                 var abs = Uri.TryCreate(baseUri, trimmed, out var u) ? u.AbsoluteUri : trimmed;
-                sb.AppendLine($"/proxy?u={Uri.EscapeDataString(abs)}");
+                sb.AppendLine($"/proxy?{tokenPrefix}u={Uri.EscapeDataString(abs)}");
             }
         }
         return sb.ToString();
@@ -1438,61 +1557,73 @@ public sealed record StreamProbeInfo(
 /// </summary>
 public static class StreamSnifferHelper
 {
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, StreamProbeInfo> _probeCache =
+    private sealed record CacheEntry<T>(T Value, DateTimeOffset ExpiresUtc);
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, CacheEntry<StreamProbeInfo>> _probeCache =
         new(StringComparer.OrdinalIgnoreCase);
 
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, IPAddress[]> _dohCache =
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, CacheEntry<IPAddress[]>> _dohCache =
         new(StringComparer.OrdinalIgnoreCase);
 
-    /// <summary>
-    /// Creates an HttpClient that resolves hostnames via Cloudflare 1.1.1.1 DoH first
-    /// (bypassing ISP DNS poisoning) before falling back to system DNS.
-    /// </summary>
-    public static HttpClient CreateDohHttpClient(TimeSpan timeout)
+    private static readonly HttpClient _sharedDohLookupClient = new() { Timeout = TimeSpan.FromSeconds(3) };
+
+    private static readonly SocketsHttpHandler _sharedDohSocketsHandler = new()
     {
-        var handler = new SocketsHttpHandler
+        PooledConnectionLifetime = TimeSpan.FromMinutes(5),
+        AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate,
+        ConnectCallback = async (ctx, ct) =>
         {
-            AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate,
-            ConnectCallback = async (ctx, ct) =>
+            var host = ctx.DnsEndPoint.Host;
+            IPAddress[]? ips = null;
+            if (IPAddress.TryParse(host, out var literal))
             {
-                var host = ctx.DnsEndPoint.Host;
-                IPAddress[]? ips = null;
-                if (IPAddress.TryParse(host, out var literal))
-                    ips = new[] { literal };
-                else if (!_dohCache.TryGetValue(host, out ips))
+                ips = new[] { literal };
+            }
+            else if (_dohCache.TryGetValue(host, out var cached) && cached.ExpiresUtc > DateTimeOffset.UtcNow)
+            {
+                ips = cached.Value;
+            }
+            else
+            {
+                ips = await ResolveVia1111DoHAsync(host, ct).ConfigureAwait(false);
+                if (ips is { Length: > 0 })
                 {
-                    ips = await ResolveVia1111DoHAsync(host, ct).ConfigureAwait(false);
-                    if (ips is { Length: > 0 })
-                        _dohCache[host] = ips;
-                }
-
-                if (ips is null || ips.Length == 0)
-                    ips = await Dns.GetHostAddressesAsync(host, ct).ConfigureAwait(false);
-
-                var sock = new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
-                try
-                {
-                    await sock.ConnectAsync(ips, ctx.DnsEndPoint.Port, ct).ConfigureAwait(false);
-                    return new NetworkStream(sock, ownsSocket: true);
-                }
-                catch
-                {
-                    sock.Dispose();
-                    throw;
+                    if (_dohCache.Count > 512) _dohCache.Clear();
+                    _dohCache[host] = new CacheEntry<IPAddress[]>(ips, DateTimeOffset.UtcNow.AddMinutes(10));
                 }
             }
-        };
-        return new HttpClient(handler) { Timeout = timeout };
-    }
+
+            if (ips is null || ips.Length == 0)
+                ips = await Dns.GetHostAddressesAsync(host, ct).ConfigureAwait(false);
+
+            var sock = new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+            try
+            {
+                await sock.ConnectAsync(ips, ctx.DnsEndPoint.Port, ct).ConfigureAwait(false);
+                return new NetworkStream(sock, ownsSocket: true);
+            }
+            catch
+            {
+                sock.Dispose();
+                throw;
+            }
+        }
+    };
+
+    /// <summary>
+    /// Creates an HttpClient backed by a shared pooled SocketsHttpHandler that resolves hostnames
+    /// via Cloudflare 1.1.1.1 DoH first before falling back to system DNS.
+    /// </summary>
+    public static HttpClient CreateDohHttpClient(TimeSpan timeout)
+        => new(_sharedDohSocketsHandler, disposeHandler: false) { Timeout = timeout };
 
     private static async Task<IPAddress[]?> ResolveVia1111DoHAsync(string host, CancellationToken ct)
     {
         try
         {
-            using var dohClient = new HttpClient { Timeout = TimeSpan.FromSeconds(3) };
             using var req = new HttpRequestMessage(HttpMethod.Get, $"https://1.1.1.1/dns-query?name={Uri.EscapeDataString(host)}&type=A");
             req.Headers.TryAddWithoutValidation("Accept", "application/dns-json");
-            using var resp = await dohClient.SendAsync(req, ct).ConfigureAwait(false);
+            using var resp = await _sharedDohLookupClient.SendAsync(req, ct).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode) return null;
             var json = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
             using var doc = System.Text.Json.JsonDocument.Parse(json);
@@ -1633,9 +1764,14 @@ public static class StreamSnifferHelper
         {
             if (data[i] == (byte)'m' && data[i + 1] == (byte)'v' && data[i + 2] == (byte)'h' && data[i + 3] == (byte)'d')
             {
+                uint boxSize = ReadUInt32BE(data, i - 4);
+                if (boxSize != 0 && boxSize != 1 && (boxSize < 100 || boxSize > 256))
+                    continue;
                 int pos = i + 4;
                 if (pos + 24 > data.Length) return null;
                 byte version = data[pos];
+                if (data[pos + 1] != 0 || data[pos + 2] != 0 || data[pos + 3] != 0)
+                    continue;
                 if (version == 0)
                 {
                     if (pos + 20 > data.Length) return null;
@@ -1665,8 +1801,8 @@ public static class StreamSnifferHelper
 
     public static async Task<StreamProbeInfo> ProbeStreamInfoAsync(string url, string? referer = null, CancellationToken ct = default)
     {
-        if (_probeCache.TryGetValue(url, out var cached))
-            return cached;
+        if (_probeCache.TryGetValue(url, out var cached) && cached.ExpiresUtc > DateTimeOffset.UtcNow)
+            return cached.Value;
 
         var kind = ClassifyStreamUrl(url) ?? "Video";
         bool likelyAd = IsLikelyAdVideoUrl(url);
@@ -1675,7 +1811,8 @@ public static class StreamSnifferHelper
         if (likelyAd)
         {
             var adInfo = new StreamProbeInfo(url, kind, null, urlQual, false, true, null);
-            _probeCache[url] = adInfo;
+            if (_probeCache.Count > 512) _probeCache.Clear();
+            _probeCache[url] = new CacheEntry<StreamProbeInfo>(adInfo, DateTimeOffset.UtcNow.AddMinutes(30));
             return adInfo;
         }
 
@@ -1768,7 +1905,8 @@ public static class StreamSnifferHelper
         catch { }
 
         var result = new StreamProbeInfo(url, kind, durationSec, qualLabel, isLive, likelyAd, contentLen);
-        _probeCache[url] = result;
+        if (_probeCache.Count > 512) _probeCache.Clear();
+        _probeCache[url] = new CacheEntry<StreamProbeInfo>(result, DateTimeOffset.UtcNow.AddMinutes(30));
         return result;
     }
 }

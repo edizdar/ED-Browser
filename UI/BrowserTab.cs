@@ -671,6 +671,8 @@ public sealed class BrowserTab : IDisposable
 
     private void OnWebResourceRequested(object? sender, CoreWebView2WebResourceRequestedEventArgs e)
     {
+        var core = WebView?.CoreWebView2;
+        if (_disposed || core is null) return;
         var reqUrl = e.Request.Uri;
 
         if (_ctx.Settings.SendGpcAndDnt)
@@ -687,14 +689,14 @@ public sealed class BrowserTab : IDisposable
         {
             _ctx.AdBlocker.RecordBlocked();
             BlockedOnTab++;
-            e.Response = WebView!.CoreWebView2.Environment.CreateWebResourceResponse(
+            e.Response = core.Environment.CreateWebResourceResponse(
                 Stream.Null, 204, "Blocked", "");
             return;
         }
 
         if (!_ctx.Settings.LoadImages && e.ResourceContext == CoreWebView2WebResourceContext.Image)
         {
-            e.Response = WebView!.CoreWebView2.Environment.CreateWebResourceResponse(
+            e.Response = core.Environment.CreateWebResourceResponse(
                 Stream.Null, 204, "Image Blocked", "");
             return;
         }
@@ -1120,43 +1122,51 @@ public sealed class BrowserTab : IDisposable
 
         int insertAt = 0;
 
-        // 2. Link actions
+        // 2. Link actions (top-level primary + submenu)
         if (target.HasLinkUri && !string.IsNullOrEmpty(target.LinkUri))
         {
             var link = target.LinkUri;
             e.MenuItems.Insert(insertAt++, MakeCmd("Bağlantıyı Yeni Sekmede Aç", () => OpenNewTabRequested?.Invoke(this, link)));
-            e.MenuItems.Insert(insertAt++, MakeCmd("Bağlantıyı Yeni Pencerede Aç", () => OpenInNewWindowRequested?.Invoke(link)));
-            e.MenuItems.Insert(insertAt++, MakeCmd("Bağlantıyı Gizli Pencerede Aç", () => OpenInIncognitoRequested?.Invoke(link)));
-            e.MenuItems.Insert(insertAt++, MakeCmd("Bağlantı Adresini Kopyala", () => { try { Clipboard.SetText(link); } catch { } }));
-            e.MenuItems.Insert(insertAt++, MakeCmd("Bağlantıyı Farklı Kaydet…", () => _ = SaveResourceAsAsync(link, "Bağlantıyı / Belgeyi Farklı Kaydet", "dosya", ".html", "Tüm Dosyalar|*.*|Belgeler (*.pdf;*.docx;*.xlsx;*.txt)|*.pdf;*.docx;*.xlsx;*.txt|Videolar (*.mp4;*.webm;*.mkv)|*.mp4;*.webm;*.mkv|Görseller (*.png;*.jpg;*.webp)|*.png;*.jpg;*.webp")));
-            e.MenuItems.Insert(insertAt++, MakeCmd("Bağlantıyı Yer İmine Ekle", () => BookmarkUrlRequested?.Invoke(link, link)));
+            var linkSub = env.CreateContextMenuItem("Bağlantı İşlemleri", null, CoreWebView2ContextMenuItemKind.Submenu);
+            linkSub.Children.Add(MakeCmd("Bağlantıyı Yeni Pencerede Aç", () => OpenInNewWindowRequested?.Invoke(link)));
+            linkSub.Children.Add(MakeCmd("Bağlantıyı Gizli Pencerede Aç", () => OpenInIncognitoRequested?.Invoke(link)));
+            linkSub.Children.Add(MakeCmd("Bağlantı Adresini Kopyala", () => { try { Clipboard.SetText(link); } catch { } }));
+            linkSub.Children.Add(MakeCmd("Bağlantıyı Farklı Kaydet…", () => _ = SaveResourceAsAsync(link, "Bağlantıyı / Belgeyi Farklı Kaydet", "dosya", ".html", "Tüm Dosyalar|*.*|Belgeler (*.pdf;*.docx;*.xlsx;*.txt)|*.pdf;*.docx;*.xlsx;*.txt|Videolar (*.mp4;*.webm;*.mkv)|*.mp4;*.webm;*.mkv|Görseller (*.png;*.jpg;*.webp)|*.png;*.jpg;*.webp")));
+            linkSub.Children.Add(MakeCmd("Bağlantıyı Yer İmine Ekle", () => BookmarkUrlRequested?.Invoke(link, link)));
+            e.MenuItems.Insert(insertAt++, linkSub);
             AddSep(ref insertAt);
         }
 
-        // 3. Image actions
+        // 3. Image actions (top-level Save + submenu)
         if (target.Kind == CoreWebView2ContextMenuTargetKind.Image && !string.IsNullOrEmpty(target.SourceUri))
         {
             var imgUrl = target.SourceUri;
-            e.MenuItems.Insert(insertAt++, MakeCmd("Resmi Yeni Sekmede Aç", () => OpenNewTabRequested?.Invoke(this, imgUrl)));
             e.MenuItems.Insert(insertAt++, MakeCmd("Resmi Farklı Kaydet…", () => _ = SaveResourceAsAsync(imgUrl, "Resmi Farklı Kaydet", "resim", ".png", "Görseller|*.png;*.jpg;*.jpeg;*.webp;*.gif;*.bmp;*.svg|Tüm Dosyalar|*.*")));
-            e.MenuItems.Insert(insertAt++, MakeCmd("Resmi Panoya Kopyala", () => _ = CopyImageToClipboardAsync(imgUrl)));
-            e.MenuItems.Insert(insertAt++, MakeCmd("Resim Adresini Kopyala", () => { try { Clipboard.SetText(imgUrl); } catch { } }));
+            var imgSub = env.CreateContextMenuItem("Görsel İşlemleri", null, CoreWebView2ContextMenuItemKind.Submenu);
+            imgSub.Children.Add(MakeCmd("Resmi Yeni Sekmede Aç", () => OpenNewTabRequested?.Invoke(this, imgUrl)));
+            imgSub.Children.Add(MakeCmd("Resmi Panoya Kopyala", () => _ = CopyImageToClipboardAsync(imgUrl)));
+            imgSub.Children.Add(MakeCmd("Resim Adresini Kopyala", () => { try { Clipboard.SetText(imgUrl); } catch { } }));
+            e.MenuItems.Insert(insertAt++, imgSub);
             AddSep(ref insertAt);
         }
 
-        // 4. Video / Media actions
+        // 4. Video / Media actions (top-level Save + submenu)
         if (target.Kind == CoreWebView2ContextMenuTargetKind.Video)
         {
             var mediaUrl = (!string.IsNullOrWhiteSpace(target.SourceUri) && target.SourceUri.StartsWith("http", StringComparison.OrdinalIgnoreCase))
                 ? target.SourceUri
                 : (LatestDetectedMediaUrl ?? string.Empty);
             if (!string.IsNullOrWhiteSpace(mediaUrl))
-            {
                 e.MenuItems.Insert(insertAt++, MakeCmd("Videoyu Farklı Kaydet…", () => _ = SaveResourceAsAsync(mediaUrl, "Videoyu Farklı Kaydet", "video", ".mp4", "Videolar|*.mp4;*.webm;*.mkv;*.m3u8;*.mov|Tüm Dosyalar|*.*")));
-                e.MenuItems.Insert(insertAt++, MakeCmd("Videoyu Yeni Sekmede Aç", () => OpenNewTabRequested?.Invoke(this, mediaUrl)));
-                e.MenuItems.Insert(insertAt++, MakeCmd("Video Adresini Kopyala", () => { try { Clipboard.SetText(mediaUrl); } catch { } }));
+
+            var videoSub = env.CreateContextMenuItem("Video İşlemleri", null, CoreWebView2ContextMenuItemKind.Submenu);
+            if (!string.IsNullOrWhiteSpace(mediaUrl))
+            {
+                videoSub.Children.Add(MakeCmd("Videoyu Yeni Sekmede Aç", () => OpenNewTabRequested?.Invoke(this, mediaUrl)));
+                videoSub.Children.Add(MakeCmd("Video Adresini Kopyala", () => { try { Clipboard.SetText(mediaUrl); } catch { } }));
             }
-            e.MenuItems.Insert(insertAt++, MakeCmd("Resim İçinde Resim (PiP)", () => _ = TogglePictureInPictureAsync()));
+            videoSub.Children.Add(MakeCmd("Resim İçinde Resim (PiP)", () => _ = TogglePictureInPictureAsync()));
+            e.MenuItems.Insert(insertAt++, videoSub);
             AddSep(ref insertAt);
         }
 
@@ -1174,7 +1184,7 @@ public sealed class BrowserTab : IDisposable
         {
             var sel = target.SelectionText.Trim();
             var label = sel.Length > 24 ? sel[..24] + "…" : sel;
-            e.MenuItems.Insert(insertAt++, MakeCmd($"Seçili Metni Türkçe'ye Çevir", () => TranslateSelectionRequested?.Invoke(sel, "tr")));
+            e.MenuItems.Insert(insertAt++, MakeCmd("Seçili Metni Türkçe'ye Çevir", () => TranslateSelectionRequested?.Invoke(sel, "tr")));
             e.MenuItems.Insert(insertAt++, MakeCmd($"\"{label}\" için web'de ara", () =>
             {
                 var q = _ctx.NormalizeUrlOrSearch(sel);
@@ -1211,49 +1221,52 @@ public sealed class BrowserTab : IDisposable
 
         e.MenuItems.Add(env.CreateContextMenuItem("", null, CoreWebView2ContextMenuItemKind.Separator));
 
-        // 8. Translation (Chrome-style in-place translation + language picker submenu)
-        if (IsTranslated)
-            e.MenuItems.Add(MakeCmd("Orijinal Dile Dön", () => RestoreOriginalLanguageRequested?.Invoke()));
-        else
-            e.MenuItems.Add(MakeCmd("Türkçe Diline Çevir", () => TranslatePageRequested?.Invoke("tr")));
+        // 8. Categorized Submenus (Kaydet & Dışa Aktar / Çevir / Paylaş & Görünüm / Sayfa & Geliştirici)
+        var saveSub = env.CreateContextMenuItem("Kaydet & Dışa Aktar", null, CoreWebView2ContextMenuItemKind.Submenu);
+        if (IsDirectDownloadableResourceUrl(Url))
+            saveSub.Children.Add(MakeCmd("Farklı Kaydet… (Dosya / Medya)", () => _ = SaveResourceAsAsync(Url, "Dosyayı Farklı Kaydet", "dosya", ".bin", "Tüm Dosyalar|*.*")));
+        saveSub.Children.Add(MakeCmd("Sayfayı Farklı Kaydet… (Ctrl+S)", () => SavePageRequested?.Invoke()));
+        saveSub.Children.Add(MakeCmd("PDF Olarak Kaydet", () => PrintToPdfRequested?.Invoke()));
+        saveSub.Children.Add(MakeCmd("Makaleyi Markdown / Metin Kaydet", () => ExportMarkdownRequested?.Invoke()));
+        saveSub.Children.Add(MakeCmd("Ekran Görüntüsü Al (Ctrl+Shift+S)", () => ScreenshotRequested?.Invoke()));
+        saveSub.Children.Add(MakeCmd("Yazdır… (Ctrl+P)", () => PrintRequested?.Invoke()));
+        e.MenuItems.Add(saveSub);
 
-        var langSub = env.CreateContextMenuItem("Başka Dile Çevir", null, CoreWebView2ContextMenuItemKind.Submenu);
+        var translateSub = env.CreateContextMenuItem("Çevir", null, CoreWebView2ContextMenuItemKind.Submenu);
+        if (IsTranslated)
+            translateSub.Children.Add(MakeCmd("Orijinal Dile Dön", () => RestoreOriginalLanguageRequested?.Invoke()));
+        else
+            translateSub.Children.Add(MakeCmd("Türkçe Diline Çevir", () => TranslatePageRequested?.Invoke("tr")));
+        translateSub.Children.Add(env.CreateContextMenuItem("", null, CoreWebView2ContextMenuItemKind.Separator));
         foreach (var (code, langName) in TranslationService.SupportedLanguages)
         {
             var targetCode = code;
-            langSub.Children.Add(MakeCmd(langName, () => TranslatePageRequested?.Invoke(targetCode)));
+            translateSub.Children.Add(MakeCmd(langName, () => TranslatePageRequested?.Invoke(targetCode)));
         }
-        e.MenuItems.Add(langSub);
+        e.MenuItems.Add(translateSub);
 
-        e.MenuItems.Add(env.CreateContextMenuItem("", null, CoreWebView2ContextMenuItemKind.Separator));
+        var shareViewSub = env.CreateContextMenuItem("Paylaş & Görünüm", null, CoreWebView2ContextMenuItemKind.Submenu);
+        shareViewSub.Children.Add(MakeCmd("TV'ye / Android'e Yayınla (Kalite Kayıpsız)", () => CastToTvRequested?.Invoke()));
+        shareViewSub.Children.Add(MakeCmd("Telefona Gönder (QR Kod)", () => QrCodeRequested?.Invoke()));
+        shareViewSub.Children.Add(MakeCmd(IsMobileEmulationActive ? "Masaüstü Görünümüne Dön (Ctrl+Shift+M)" : "Telefon Moduna Geç — Mobil Görünüm (Ctrl+Shift+M)", () => ToggleMobileModeRequested?.Invoke()));
+        shareViewSub.Children.Add(MakeCmd(IsReaderMode ? "Okuyucu Modundan Çık" : "Okuyucu Modu (Ctrl+Alt+R)", () => ReaderModeRequested?.Invoke()));
+        e.MenuItems.Add(shareViewSub);
 
-        // 9. Page Actions & Developer Tools
-        if (IsDirectDownloadableResourceUrl(Url))
-            e.MenuItems.Add(MakeCmd("Farklı Kaydet… (Dosya / Medya)", () => _ = SaveResourceAsAsync(Url, "Dosyayı Farklı Kaydet", "dosya", ".bin", "Tüm Dosyalar|*.*")));
-        e.MenuItems.Add(MakeCmd("Sayfayı Farklı Kaydet… (Ctrl+S)", () => SavePageRequested?.Invoke()));
-        e.MenuItems.Add(MakeCmd("Yazdır… (Ctrl+P)", () => PrintRequested?.Invoke()));
-        e.MenuItems.Add(MakeCmd("PDF Olarak Kaydet", () => PrintToPdfRequested?.Invoke()));
-        e.MenuItems.Add(MakeCmd("Makaleyi Markdown / Metin Kaydet", () => ExportMarkdownRequested?.Invoke()));
-        e.MenuItems.Add(MakeCmd("Telefona Gönder (QR Kod)", () => QrCodeRequested?.Invoke()));
-        e.MenuItems.Add(MakeCmd("TV'ye / Android'e Yayınla (Kalite Kayıpsız)", () => CastToTvRequested?.Invoke()));
-        e.MenuItems.Add(MakeCmd(IsMobileEmulationActive ? "Masaüstü Görünümüne Dön (Ctrl+Shift+M)" : "Telefon Moduna Geç — Mobil Görünüm (Ctrl+Shift+M)", () => ToggleMobileModeRequested?.Invoke()));
-        e.MenuItems.Add(MakeCmd("Ekran Görüntüsü Al (Ctrl+Shift+S)", () => ScreenshotRequested?.Invoke()));
-        e.MenuItems.Add(MakeCmd(IsReaderMode ? "Okuyucu Modundan Çık" : "Okuyucu Modu (Ctrl+Alt+R)", () => ReaderModeRequested?.Invoke()));
-        e.MenuItems.Add(MakeCmd("Sayfa Bağlantısını Kopyala", () =>
+        var pageDevSub = env.CreateContextMenuItem("Sayfa & Geliştirici", null, CoreWebView2ContextMenuItemKind.Submenu);
+        pageDevSub.Children.Add(MakeCmd("Sayfada Ara (Ctrl+F)", () => FindRequested?.Invoke()));
+        pageDevSub.Children.Add(MakeCmd("Bu Sayfayı Yer İmine Ekle (Ctrl+D)", () => BookmarkRequested?.Invoke()));
+        pageDevSub.Children.Add(MakeCmd("Sayfa Bağlantısını Kopyala", () =>
         {
             if (!string.IsNullOrWhiteSpace(Url))
             {
                 try { Clipboard.SetText(Url); } catch { }
             }
         }));
-        e.MenuItems.Add(MakeCmd("Sayfada Ara (Ctrl+F)", () => FindRequested?.Invoke()));
-        e.MenuItems.Add(MakeCmd("Bu Sayfayı Yer İmine Ekle (Ctrl+D)", () => BookmarkRequested?.Invoke()));
-
-        e.MenuItems.Add(env.CreateContextMenuItem("", null, CoreWebView2ContextMenuItemKind.Separator));
-
-        e.MenuItems.Add(MakeCmd("Sayfa Kaynağını Görüntüle (Ctrl+U)", () => ViewSourceRequested?.Invoke()));
+        pageDevSub.Children.Add(env.CreateContextMenuItem("", null, CoreWebView2ContextMenuItemKind.Separator));
+        pageDevSub.Children.Add(MakeCmd("Sayfa Kaynağını Görüntüle (Ctrl+U)", () => ViewSourceRequested?.Invoke()));
         var loc = e.Location;
-        e.MenuItems.Add(MakeCmd("İncele (F12)", () => InspectRequested?.Invoke(loc.X, loc.Y)));
+        pageDevSub.Children.Add(MakeCmd("İncele (F12)", () => InspectRequested?.Invoke(loc.X, loc.Y)));
+        e.MenuItems.Add(pageDevSub);
     }
 
     private async Task PastePlainTextAsync(string text)
@@ -1289,16 +1302,25 @@ public sealed class BrowserTab : IDisposable
     {
         string rawName = string.Empty;
         if (!string.IsNullOrWhiteSpace(contentDispositionFileName))
+        {
             rawName = contentDispositionFileName.Trim().Trim('"', '\'');
+            if (rawName.StartsWith("utf-8''", StringComparison.OrdinalIgnoreCase))
+                rawName = rawName[7..];
+            try { rawName = Uri.UnescapeDataString(rawName); } catch { }
+        }
 
         if (string.IsNullOrWhiteSpace(rawName) && Uri.TryCreate(url, UriKind.Absolute, out var uri))
         {
-            var seg = Uri.UnescapeDataString(Path.GetFileName(uri.AbsolutePath) ?? string.Empty);
+            string seg = string.Empty;
+            try { seg = Uri.UnescapeDataString(Path.GetFileName(uri.AbsolutePath) ?? string.Empty); }
+            catch { seg = Path.GetFileName(uri.AbsolutePath) ?? string.Empty; }
             if (!string.IsNullOrWhiteSpace(seg))
                 rawName = seg;
         }
 
-        rawName = string.Concat(rawName.Where(c => !Path.GetInvalidFileNameChars().Contains(c))).Trim();
+        rawName = Path.GetFileName(rawName);
+        var invalidChars = Path.GetInvalidFileNameChars();
+        rawName = string.Concat(rawName.Where(c => !invalidChars.Contains(c))).Trim().Trim('.');
         var ext = Path.GetExtension(rawName);
         if (string.IsNullOrWhiteSpace(ext) || ext.Length > 8)
         {
@@ -1308,8 +1330,11 @@ public sealed class BrowserTab : IDisposable
                 "video/mp4" => ".mp4",
                 "video/webm" => ".webm",
                 "video/x-matroska" => ".mkv",
+                "video/quicktime" => ".mov",
                 "application/vnd.apple.mpegurl" or "application/x-mpegurl" => ".m3u8",
                 "audio/mpeg" => ".mp3",
+                "audio/mp4" => ".m4a",
+                "audio/flac" => ".flac",
                 "audio/ogg" => ".ogg",
                 "audio/wav" => ".wav",
                 "image/png" => ".png",
@@ -1329,13 +1354,31 @@ public sealed class BrowserTab : IDisposable
             else
                 rawName += ext;
         }
-        return rawName;
+
+        var stem = Path.GetFileNameWithoutExtension(rawName);
+        var finalExt = Path.GetExtension(rawName);
+        if (stem.Length > 150) stem = stem[..150];
+        if (IsWindowsReservedName(stem)) stem = "_" + stem;
+        return stem + finalExt;
+    }
+
+    private static bool IsWindowsReservedName(string name)
+    {
+        var up = name.Trim().ToUpperInvariant();
+        return up is "CON" or "PRN" or "AUX" or "NUL"
+            or "COM1" or "COM2" or "COM3" or "COM4" or "COM5" or "COM6" or "COM7" or "COM8" or "COM9"
+            or "LPT1" or "LPT2" or "LPT3" or "LPT4" or "LPT5" or "LPT6" or "LPT7" or "LPT8" or "LPT9";
     }
 
     private async Task SaveResourceAsAsync(string url, string dialogTitle, string defaultPrefix, string defaultExt, string filter)
     {
+        DownloadRecord? rec = null;
         try
         {
+            if (_disposed) return;
+            var ownerForm = _hostContainer.FindForm();
+            if (ownerForm is null || ownerForm.IsDisposed) return;
+
             if (url.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
             {
                 int comma = url.IndexOf(',');
@@ -1353,7 +1396,7 @@ public sealed class BrowserTab : IDisposable
                     InitialDirectory = _ctx.Storage.DownloadsDirectory,
                     Filter = filter
                 };
-                if (sfdData.ShowDialog(_hostContainer.FindForm()) != DialogResult.OK) return;
+                if (sfdData.ShowDialog(ownerForm) != DialogResult.OK) return;
                 await File.WriteAllBytesAsync(sfdData.FileName, dataBytes);
                 RecordCustomDownload(sfdData.FileName, url, dataBytes.Length, "Completed");
                 return;
@@ -1374,6 +1417,8 @@ public sealed class BrowserTab : IDisposable
             using var resp = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead);
             resp.EnsureSuccessStatusCode();
 
+            if (_disposed || ownerForm.IsDisposed) return;
+
             var cdFile = resp.Content.Headers.ContentDisposition?.FileNameStar ?? resp.Content.Headers.ContentDisposition?.FileName;
             var ct = resp.Content.Headers.ContentType?.MediaType;
             var totalBytes = resp.Content.Headers.ContentLength ?? 0;
@@ -1386,10 +1431,10 @@ public sealed class BrowserTab : IDisposable
                 InitialDirectory = _ctx.Storage.DownloadsDirectory,
                 Filter = filter
             };
-            if (sfd.ShowDialog(_hostContainer.FindForm()) != DialogResult.OK)
+            if (sfd.ShowDialog(ownerForm) != DialogResult.OK)
                 return;
 
-            var rec = new DownloadRecord
+            rec = new DownloadRecord
             {
                 FileName = Path.GetFileName(sfd.FileName),
                 FullPath = sfd.FileName,
@@ -1429,7 +1474,15 @@ public sealed class BrowserTab : IDisposable
             if (!_incognito) _ctx.Storage.SaveDownloads(_ctx.Downloads);
             DownloadCompleted?.Invoke(this, rec);
         }
-        catch { }
+        catch
+        {
+            if (rec is not null)
+            {
+                rec.State = "Interrupted";
+                if (!_incognito) _ctx.Storage.SaveDownloads(_ctx.Downloads);
+                DownloadCompleted?.Invoke(this, rec);
+            }
+        }
     }
 
     private void RecordCustomDownload(string fullPath, string url, long bytes, string state)
@@ -2601,6 +2654,7 @@ public sealed class BrowserTab : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        RemoveStatusOverlay();
         if (WebView is not null)
         {
             _hostContainer.Controls.Remove(WebView);
